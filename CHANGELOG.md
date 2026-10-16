@@ -1,3 +1,9 @@
+## Unreleased
+
+FEATURES:
+
+* **New Resource**: `vault_auth_tune` tunes an auth mount separately from the auth method resource. Arguments left unset are not written and are not read back from Vault, so a module can add tuning later without recreating the mount.
+
 ## 5.14.0 (November 24, 2026)
 
 FEATURES:
