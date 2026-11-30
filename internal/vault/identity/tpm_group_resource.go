@@ -9,12 +9,14 @@ import (
 	"os"
 
 	"github.com/go-viper/mapstructure/v2"
+	"github.com/hashicorp/terraform-plugin-framework-validators/setvalidator"
 	"github.com/hashicorp/terraform-plugin-framework/diag"
 	"github.com/hashicorp/terraform-plugin-framework/path"
 	"github.com/hashicorp/terraform-plugin-framework/resource"
 	"github.com/hashicorp/terraform-plugin-framework/resource/schema"
 	"github.com/hashicorp/terraform-plugin-framework/resource/schema/planmodifier"
 	"github.com/hashicorp/terraform-plugin-framework/resource/schema/stringplanmodifier"
+	"github.com/hashicorp/terraform-plugin-framework/schema/validator"
 	"github.com/hashicorp/terraform-plugin-framework/types"
 	"github.com/hashicorp/terraform-plugin-log/tflog"
 	"github.com/hashicorp/vault/api"
@@ -41,17 +43,19 @@ type IdentityTPMGroupResource struct {
 type IdentityTPMGroupModel struct {
 	base.BaseModel
 
-	Name         types.String `tfsdk:"name"`
-	MemberTPMIDs types.Set    `tfsdk:"member_tpm_ids"`
-	Metadata     types.Map    `tfsdk:"metadata"`
-	TPMGroupID   types.String `tfsdk:"tpm_group_id"`
+	Name           types.String `tfsdk:"name"`
+	MemberTPMIDs   types.Set    `tfsdk:"member_tpm_ids"`
+	MemberTPMNames types.Set    `tfsdk:"member_tpm_names"`
+	Metadata       types.Map    `tfsdk:"metadata"`
+	TPMGroupID     types.String `tfsdk:"tpm_group_id"`
 }
 
 type identityTPMGroupAPIModel struct {
-	Name         string            `json:"name" mapstructure:"name"`
-	MemberTPMIDs []string          `json:"member_tpm_ids" mapstructure:"member_tpm_ids"`
-	Metadata     map[string]string `json:"metadata" mapstructure:"metadata"`
-	TPMGroupID   string            `json:"id" mapstructure:"id"`
+	Name           string            `json:"name" mapstructure:"name"`
+	MemberTPMIDs   []string          `json:"member_tpm_ids" mapstructure:"member_tpm_ids"`
+	MemberTPMNames []string          `json:"member_tpm_names" mapstructure:"member_tpm_names"`
+	Metadata       map[string]string `json:"metadata" mapstructure:"metadata"`
+	TPMGroupID     string            `json:"id" mapstructure:"id"`
 }
 
 func (r *IdentityTPMGroupResource) Metadata(_ context.Context, req resource.MetadataRequest, resp *resource.MetadataResponse) {
@@ -69,6 +73,9 @@ func (r *IdentityTPMGroupResource) Schema(_ context.Context, _ resource.SchemaRe
 			consts.FieldMemberTPMIDs: schema.SetAttribute{
 				ElementType: types.StringType,
 				Optional:    true,
+				Validators: []validator.Set{
+					setvalidator.ConflictsWith(path.MatchRoot(consts.FieldMemberTPMNames)),
+				},
 				Description: "Set of TPM IDs that are members of this TPM group.",
 			},
 			consts.FieldMetadata: schema.MapAttribute{
@@ -82,6 +89,16 @@ func (r *IdentityTPMGroupResource) Schema(_ context.Context, _ resource.SchemaRe
 					stringplanmodifier.UseStateForUnknown(),
 				},
 				Description: "The unique ID Vault assigns to this TPM group.",
+			},
+			consts.FieldMemberTPMNames: schema.SetAttribute{
+				ElementType: types.StringType,
+				Optional:    true,
+				Validators: []validator.Set{
+					setvalidator.ConflictsWith(path.MatchRoot(consts.FieldMemberTPMIDs)),
+				},
+				Description: "Set of TPM names that are members of this TPM group. " +
+					"Alternative to member_tpm_ids; Vault resolves names to IDs server-side. " +
+					"Cannot be used together with member_tpm_ids.",
 			},
 		},
 	}
@@ -298,6 +315,10 @@ func (r *IdentityTPMGroupResource) getAPIModel(ctx context.Context, data *Identi
 		return nil, diags
 	}
 
+	if diags := data.MemberTPMNames.ElementsAs(ctx, &apiModel.MemberTPMNames, false); diags.HasError() {
+		return nil, diags
+	}
+
 	if diags := data.Metadata.ElementsAs(ctx, &apiModel.Metadata, false); diags.HasError() {
 		return nil, diags
 	}
@@ -330,18 +351,29 @@ func (r *IdentityTPMGroupResource) populateDataModelFromAPI(ctx context.Context,
 	data.Name = types.StringValue(readResp.Name)
 	data.TPMGroupID = types.StringValue(readResp.TPMGroupID)
 
-	if len(readResp.MemberTPMIDs) == 0 {
-		if data.MemberTPMIDs.IsNull() {
-			data.MemberTPMIDs = types.SetNull(types.StringType)
-		} else {
-			data.MemberTPMIDs, _ = types.SetValueFrom(ctx, types.StringType, []string{})
-		}
+	// member_tpm_names and member_tpm_ids are mutually exclusive. Vault always stores and
+	// returns member_tpm_ids (it resolves names to IDs on write). It never returns
+	// member_tpm_names in a GET response.
+	// When the user configured member_tpm_names: preserve MemberTPMNames in state
+	// When the user configured member_tpm_ids (or neither): populate MemberTPMIDs from the
+	// Vault response as usual, and ensure MemberTPMNames is null in state.
+	if !data.MemberTPMNames.IsNull() && !data.MemberTPMNames.IsUnknown() {
+		data.MemberTPMIDs = types.SetNull(types.StringType)
 	} else {
-		memberTPMIDs, memberDiags := types.SetValueFrom(ctx, types.StringType, readResp.MemberTPMIDs)
-		if memberDiags.HasError() {
-			return memberDiags
+		if len(readResp.MemberTPMIDs) == 0 {
+			if data.MemberTPMIDs.IsNull() {
+				data.MemberTPMIDs = types.SetNull(types.StringType)
+			} else {
+				data.MemberTPMIDs, _ = types.SetValueFrom(ctx, types.StringType, []string{})
+			}
+		} else {
+			memberTPMIDs, memberDiags := types.SetValueFrom(ctx, types.StringType, readResp.MemberTPMIDs)
+			if memberDiags.HasError() {
+				return memberDiags
+			}
+			data.MemberTPMIDs = memberTPMIDs
 		}
-		data.MemberTPMIDs = memberTPMIDs
+		data.MemberTPMNames = types.SetNull(types.StringType)
 	}
 
 	metadata, metaDiags := types.MapValueFrom(ctx, types.StringType, readResp.Metadata)

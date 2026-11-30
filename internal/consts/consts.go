@@ -901,6 +901,7 @@ const (
 	FieldTPMGroupIDs    = "tpmgroup_ids"
 	FieldTPMGroupNames  = "tpmgroup_names"
 	FieldMemberTPMIDs   = "member_tpm_ids"
+	FieldMemberTPMNames = "member_tpm_names"
 
 	/*
 		agent registry fields
