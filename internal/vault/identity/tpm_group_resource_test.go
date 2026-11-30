@@ -606,8 +606,6 @@ EOT
 	return tpmResources + groupResource
 }
 
-
-
 func testAccIdentityTPMGroupImportStateIdFunc(resourceName string) resource.ImportStateIdFunc {
 	return func(s *terraform.State) (string, error) {
 		rs, ok := s.RootModule().Resources[resourceName]
