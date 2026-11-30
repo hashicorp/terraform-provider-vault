@@ -213,9 +213,11 @@ func authBackendUpdate(ctx context.Context, d *schema.ResourceData, meta interfa
 
 	backendType := d.Get(consts.FieldType).(string)
 	var config api.MountConfigInput
-	var callTune bool
+	var writeTune bool
 	var err error
 
+	// A removed tune block is not a tune write. The mount keeps its current
+	// settings, which vault_auth_tune may now manage.
 	if d.HasChange(consts.FieldTune) {
 		log.Printf("[DEBUG] Auth '%q' tune configuration changed", path)
 		if raw, ok := d.GetOk(consts.FieldTune); ok {
@@ -224,8 +226,8 @@ func authBackendUpdate(ctx context.Context, d *schema.ResourceData, meta interfa
 			if config, err = expandAuthMethodTune(raw); err != nil {
 				return diag.FromErr(err)
 			}
+			writeTune = true
 		}
-		callTune = true
 	}
 
 	if d.HasChanges(consts.FieldIdentityTokenKey, consts.FieldDescription) && !d.IsNewResource() {
@@ -237,12 +239,16 @@ func authBackendUpdate(ctx context.Context, d *schema.ResourceData, meta interfa
 			config.IdentityTokenKey = d.Get(consts.FieldIdentityTokenKey).(string)
 		}
 
-		callTune = true
+		if !writeTune {
+			if err = tuneAuthDescription(ctx, client, "auth/"+path, config); err != nil {
+				return diag.FromErr(err)
+			}
+		}
 	}
 
-	if callTune {
+	if writeTune {
 		if err := tuneMount(ctx, client, "auth/"+path, config); err != nil {
-			return diag.FromErr(e)
+			return diag.FromErr(err)
 		}
 
 		log.Printf("[DEBUG] Written %s auth tune to '%q'", backendType, path)
