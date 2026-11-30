@@ -101,6 +101,20 @@ func tuneMount(ctx context.Context, client *api.Client, path string, input api.M
 	return nil
 }
 
+// tuneAuthDescription updates the mount description without sending tune fields.
+// TuneMountWithContext always posts the lease TTL strings, and an empty string
+// is not a reliable way to leave those values alone.
+func tuneAuthDescription(ctx context.Context, client *api.Client, path string, input api.MountConfigInput) error {
+	config := api.TuneMountConfigInput{
+		Description: input.Description,
+	}
+	if input.IdentityTokenKey != "" {
+		key := input.IdentityTokenKey
+		config.IdentityTokenKey = &key
+	}
+	return client.Sys().TuneMountAllowNilWithContext(ctx, path, config)
+}
+
 func authMountTuneGet(ctx context.Context, client *api.Client, path string) (map[string]interface{}, error) {
 	tune, err := client.Sys().MountConfigWithContext(ctx, path)
 	if err != nil {

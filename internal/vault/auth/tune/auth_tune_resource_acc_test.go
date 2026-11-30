@@ -130,6 +130,66 @@ func TestAccAuthTune(t *testing.T) {
 	})
 }
 
+func TestAccAuthTune_migrateFromAuthBackend(t *testing.T) {
+	path := acctest.RandomWithPrefix("auth-tune-migrate")
+	backendName := "vault_auth_backend.test"
+	tuneName := "vault_auth_tune.test"
+
+	resource.ParallelTest(t, resource.TestCase{
+		PreCheck:                 func() { acctestutil.TestAccPreCheck(t) },
+		ProtoV5ProviderFactories: providertest.ProtoV5ProviderFactories,
+		CheckDestroy:             testAccCheckAuthTuneDestroyed(path),
+		Steps: []resource.TestStep{
+			{
+				Config: testAccAuthTuneMigrateBackend(path),
+				Check: resource.ComposeTestCheckFunc(
+					resource.TestCheckResourceAttr(backendName, "tune.0.default_lease_ttl", "10m"),
+					resource.TestCheckResourceAttr(backendName, "tune.0.max_lease_ttl", "20m"),
+					resource.TestCheckResourceAttr(backendName, "tune.0.token_type", "batch"),
+					testAccCheckAuthTuneLeaseSeconds(path, 600, 1200),
+				),
+			},
+			{
+				Config: testAccAuthTuneMigrateTune(path),
+				Check: resource.ComposeTestCheckFunc(
+					resource.TestCheckResourceAttr(tuneName, "default_lease_ttl", "10m"),
+					resource.TestCheckResourceAttr(tuneName, "max_lease_ttl", "20m"),
+					resource.TestCheckResourceAttr(tuneName, "token_type", "batch"),
+					testAccCheckAuthTuneLeaseSeconds(path, 600, 1200),
+				),
+				ConfigPlanChecks: resource.ConfigPlanChecks{
+					PreApply: []plancheck.PlanCheck{
+						plancheck.ExpectResourceAction(backendName, plancheck.ResourceActionNoop),
+						plancheck.ExpectResourceAction(tuneName, plancheck.ResourceActionCreate),
+					},
+					PostApplyPostRefresh: []plancheck.PlanCheck{
+						plancheck.ExpectEmptyPlan(),
+					},
+				},
+			},
+			{
+				Config: testAccAuthTuneMigrateDescription(path),
+				Check: resource.ComposeTestCheckFunc(
+					resource.TestCheckResourceAttr(backendName, "description", "updated"),
+					resource.TestCheckResourceAttr(tuneName, "default_lease_ttl", "10m"),
+					resource.TestCheckResourceAttr(tuneName, "max_lease_ttl", "20m"),
+					resource.TestCheckResourceAttr(tuneName, "token_type", "batch"),
+					testAccCheckAuthTuneLeaseSeconds(path, 600, 1200),
+				),
+				ConfigPlanChecks: resource.ConfigPlanChecks{
+					PreApply: []plancheck.PlanCheck{
+						plancheck.ExpectResourceAction(backendName, plancheck.ResourceActionUpdate),
+						plancheck.ExpectResourceAction(tuneName, plancheck.ResourceActionNoop),
+					},
+					PostApplyPostRefresh: []plancheck.PlanCheck{
+						plancheck.ExpectEmptyPlan(),
+					},
+				},
+			},
+		},
+	})
+}
+
 func TestAccAuthTune_namespace(t *testing.T) {
 	ns := acctest.RandomWithPrefix("auth-tune-ns")
 	path := acctest.RandomWithPrefix("auth-tune")
@@ -308,6 +368,72 @@ resource "vault_auth_backend" "baseline" {
   path = "%s-baseline"
 }
 `, path, path)
+}
+
+func testAccCheckAuthTuneLeaseSeconds(mountPath string, defaultTTL, maxTTL int) resource.TestCheckFunc {
+	return func(*terraform.State) error {
+		client, err := testAccVaultClient()
+		if err != nil {
+			return err
+		}
+		cfg, err := client.Sys().MountConfig("auth/" + mountPath)
+		if err != nil {
+			return fmt.Errorf("reading mount tune: %w", err)
+		}
+		if cfg.DefaultLeaseTTL != defaultTTL || cfg.MaxLeaseTTL != maxTTL || cfg.TokenType != "batch" {
+			return fmt.Errorf("tune = default %ds max %ds token %q, want default %ds max %ds token batch",
+				cfg.DefaultLeaseTTL, cfg.MaxLeaseTTL, cfg.TokenType, defaultTTL, maxTTL)
+		}
+		return nil
+	}
+}
+
+func testAccAuthTuneMigrateBackend(path string) string {
+	return fmt.Sprintf(`
+resource "vault_auth_backend" "test" {
+  type = "userpass"
+  path = %q
+
+  tune {
+    default_lease_ttl = "10m"
+    max_lease_ttl     = "20m"
+    token_type        = "batch"
+  }
+}
+`, path)
+}
+
+func testAccAuthTuneMigrateTune(path string) string {
+	return fmt.Sprintf(`
+resource "vault_auth_backend" "test" {
+  type = "userpass"
+  path = %q
+}
+
+resource "vault_auth_tune" "test" {
+  path              = vault_auth_backend.test.path
+  default_lease_ttl = "10m"
+  max_lease_ttl     = "20m"
+  token_type        = "batch"
+}
+`, path)
+}
+
+func testAccAuthTuneMigrateDescription(path string) string {
+	return fmt.Sprintf(`
+resource "vault_auth_backend" "test" {
+  type        = "userpass"
+  path        = %q
+  description = "updated"
+}
+
+resource "vault_auth_tune" "test" {
+  path              = vault_auth_backend.test.path
+  default_lease_ttl = "10m"
+  max_lease_ttl     = "20m"
+  token_type        = "batch"
+}
+`, path)
 }
 
 func testAccAuthTuneNamespaceConfig(ns, path string) string {
