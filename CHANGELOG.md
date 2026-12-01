@@ -8,7 +8,7 @@ IMPROVEMENTS:
 * `vault_pki_secret_backend_key`: Warn when `managed_key_id` or `managed_key_name` is set while `type` is not `"kms"`. These configurations are silently ignored by Vault and will now emit a non-blocking warning.
 
 
-## 5.14.0 (November 18, 2026)
+## 5.14.0 (November 24, 2026)
 
 FEATURES:
 
