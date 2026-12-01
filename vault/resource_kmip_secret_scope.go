@@ -4,9 +4,11 @@
 package vault
 
 import (
+	"context"
 	"errors"
 	"fmt"
 	"log"
+	"strings"
 
 	"github.com/hashicorp/terraform-plugin-sdk/v2/helper/schema"
 	"github.com/hashicorp/vault/api"
@@ -23,7 +25,7 @@ func kmipSecretScopeResource() *schema.Resource {
 		Update: kmipSecretScopeUpdate,
 		Delete: kmipSecretScopeDelete,
 		Importer: &schema.ResourceImporter{
-			State: schema.ImportStatePassthrough,
+			StateContext: kmipSecretScopeImportState,
 		},
 
 		Schema: map[string]*schema.Schema{
@@ -167,4 +169,38 @@ func getKMIPScopePath(d *schema.ResourceData) string {
 	scope := d.Get("scope").(string)
 
 	return path + "/scope/" + scope
+}
+
+func kmipSecretScopeImportState(ctx context.Context, d *schema.ResourceData, meta interface{}) ([]*schema.ResourceData, error) {
+	id := d.Id()
+
+	// Parse the ID to extract path and scope.
+	// Expected format: "<mount path>/scope/<scope name>", where mount path
+	// is the path used by vault_kmip_secret_backend and may itself contain
+	// slashes, so the literal "scope" segment is located from the right.
+	parts := strings.Split(id, "/")
+	if len(parts) < 3 || parts[len(parts)-2] != "scope" {
+		return nil, fmt.Errorf("invalid KMIP scope import ID format: %s, expected <mount path>/scope/<scope name>", id)
+	}
+
+	scope := parts[len(parts)-1]
+	path := strings.Join(parts[:len(parts)-2], "/")
+
+	if path == "" || scope == "" {
+		return nil, fmt.Errorf("invalid KMIP scope import ID format: %s, mount path and scope name must not be empty", id)
+	}
+
+	// Set the attributes that will be used by the Read function
+	if err := d.Set("path", path); err != nil {
+		return nil, err
+	}
+	if err := d.Set("scope", scope); err != nil {
+		return nil, err
+	}
+
+	// Re-derive the ID through the same helper Create/Update use, rather than
+	// trusting the literal string passed to `terraform import`.
+	d.SetId(getKMIPScopePath(d))
+
+	return []*schema.ResourceData{d}, nil
 }

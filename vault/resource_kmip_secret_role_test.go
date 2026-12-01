@@ -8,6 +8,7 @@ import (
 	"fmt"
 	"testing"
 
+	"github.com/hashicorp/terraform-plugin-sdk/v2/terraform"
 	"github.com/hashicorp/terraform-plugin-testing/helper/acctest"
 	"github.com/hashicorp/terraform-plugin-testing/helper/resource"
 
@@ -162,6 +163,11 @@ func TestAccKMIPSecretRole_remount(t *testing.T) {
 					resource.TestCheckResourceAttr(resourceName, consts.FieldOperationRekey, "false"),
 					resource.TestCheckResourceAttr(resourceName, consts.FieldOperationRevoke, "false"),
 				),
+			},
+			{
+				ResourceName:      resourceName,
+				ImportState:       true,
+				ImportStateVerify: true,
 			},
 		},
 	})
@@ -401,4 +407,76 @@ resource "vault_kmip_secret_role" "test" {
   deactivated_object_operations = %s
 }
 `, path, listenAddr, deactOps)
+}
+
+func TestKmipSecretRoleImportState(t *testing.T) {
+	tests := []struct {
+		name          string
+		id            string
+		expectErr     bool
+		expectedPath  string
+		expectedScope string
+		expectedRole  string
+	}{
+		{
+			name:          "multi segment mount path",
+			id:            "kmip/org-name/scope/scope-name/role/role-name",
+			expectedPath:  "kmip/org-name",
+			expectedScope: "scope-name",
+			expectedRole:  "role-name",
+		},
+		{
+			name:      "missing mount path",
+			id:        "scope/scope-name/role/role-name",
+			expectErr: true,
+		},
+		{
+			name:          "mount path literally named kmip",
+			id:            "kmip/scope/scope-name/role/role-name",
+			expectedPath:  "kmip",
+			expectedScope: "scope-name",
+			expectedRole:  "role-name",
+		},
+		{
+			name:      "missing scope name",
+			id:        "scope/role/role-name",
+			expectErr: true,
+		},
+		{
+			name:      "too few segments",
+			id:        "scope/role",
+			expectErr: true,
+		},
+	}
+
+	for _, tc := range tests {
+		t.Run(tc.name, func(t *testing.T) {
+			d := kmipSecretRoleResource().Data(&terraform.InstanceState{ID: tc.id})
+
+			results, err := kmipSecretRoleImportState(context.Background(), d, nil)
+			if tc.expectErr {
+				if err == nil {
+					t.Fatalf("expected an error for ID %q, got none", tc.id)
+				}
+				return
+			}
+			if err != nil {
+				t.Fatalf("unexpected error for ID %q: %s", tc.id, err)
+			}
+			if len(results) != 1 {
+				t.Fatalf("expected 1 result for ID %q, got %d", tc.id, len(results))
+			}
+
+			got := results[0]
+			if v := got.Get(consts.FieldPath).(string); v != tc.expectedPath {
+				t.Errorf("path = %q, want %q", v, tc.expectedPath)
+			}
+			if v := got.Get(consts.FieldScope).(string); v != tc.expectedScope {
+				t.Errorf("scope = %q, want %q", v, tc.expectedScope)
+			}
+			if v := got.Get(consts.FieldRole).(string); v != tc.expectedRole {
+				t.Errorf("role = %q, want %q", v, tc.expectedRole)
+			}
+		})
+	}
 }

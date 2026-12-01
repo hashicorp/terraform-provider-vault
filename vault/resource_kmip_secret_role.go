@@ -4,8 +4,10 @@
 package vault
 
 import (
+	"context"
 	"fmt"
 	"log"
+	"strings"
 
 	"github.com/hashicorp/terraform-plugin-sdk/v2/helper/schema"
 
@@ -52,7 +54,7 @@ func kmipSecretRoleResource() *schema.Resource {
 		Update: kmipSecretRoleUpdate,
 		Delete: kmipSecretRoleDelete,
 		Importer: &schema.ResourceImporter{
-			State: schema.ImportStatePassthrough,
+			StateContext: kmipSecretRoleImportState,
 		},
 
 		Schema: map[string]*schema.Schema{
@@ -420,14 +422,14 @@ func kmipSecretRoleDelete(d *schema.ResourceData, meta interface{}) error {
 	if e != nil {
 		return e
 	}
-	rolePath := d.Id()
+	roleListPath := d.Id()
 
-	log.Printf("[DEBUG] Deleting KMIP role %s", rolePath)
-	_, err := client.Logical().Delete(rolePath)
+	log.Printf("[DEBUG] Deleting KMIP role %s", roleListPath)
+	_, err := client.Logical().Delete(roleListPath)
 	if err != nil {
-		return fmt.Errorf("error deleting role %s", rolePath)
+		return fmt.Errorf("error deleting role %s", roleListPath)
 	}
-	log.Printf("[DEBUG] Deleted KMIP role %q", rolePath)
+	log.Printf("[DEBUG] Deleted KMIP role %q", roleListPath)
 
 	return nil
 }
@@ -482,4 +484,43 @@ func getKMIPRolePath(d *schema.ResourceData) string {
 	role := d.Get(consts.FieldRole).(string)
 
 	return getKMIPScopePath(d) + "/role/" + role
+}
+
+func kmipSecretRoleImportState(ctx context.Context, d *schema.ResourceData, meta interface{}) ([]*schema.ResourceData, error) {
+	id := d.Id()
+
+	// Parse the ID to extract path, scope, and role.
+	// Expected format: "<mount path>/scope/<scope name>/role/<role name>",
+	// where mount path is the path used by vault_kmip_secret_backend and may
+	// itself contain slashes, so the literal "scope"/"role" segments are
+	// located from the right.
+	parts := strings.Split(id, "/")
+	if len(parts) < 5 || parts[len(parts)-4] != "scope" || parts[len(parts)-2] != "role" {
+		return nil, fmt.Errorf("invalid KMIP role import ID format: %s, expected <mount path>/scope/<scope name>/role/<role name>", id)
+	}
+
+	role := parts[len(parts)-1]
+	scope := parts[len(parts)-3]
+	path := strings.Join(parts[:len(parts)-4], "/")
+
+	if path == "" || scope == "" || role == "" {
+		return nil, fmt.Errorf("invalid KMIP role import ID format: %s, mount path, scope name, and role name must not be empty", id)
+	}
+
+	// Set the attributes that will be used by the Read function
+	if err := d.Set("path", path); err != nil {
+		return nil, err
+	}
+	if err := d.Set("scope", scope); err != nil {
+		return nil, err
+	}
+	if err := d.Set("role", role); err != nil {
+		return nil, err
+	}
+
+	// Re-derive the ID through the same helper Create/Update use, rather than
+	// trusting the literal string passed to `terraform import`.
+	d.SetId(getKMIPRolePath(d))
+
+	return []*schema.ResourceData{d}, nil
 }

@@ -50,8 +50,8 @@ No additional attributes are exported by this resource.
 
 ## Import
 
-KMIP Secret scope can be imported using the `path`, e.g.
+KMIP Secret scope can be imported using `<mount path>/scope/<scope name>`, e.g.
 
 ```
-$ terraform import vault_kmip_secret_scope.dev kmip
+$ terraform import vault_kmip_secret_scope.dev kmip/scope/dev
 ```

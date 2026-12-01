@@ -52,6 +52,11 @@ func TestAccKMIPSecretScope_remount(t *testing.T) {
 					resource.TestCheckResourceAttr(resourceName, "scope", "test"),
 				),
 			},
+			{
+				ResourceName:      resourceName,
+				ImportState:       true,
+				ImportStateVerify: true,
+			},
 		},
 	})
 }
