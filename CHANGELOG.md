@@ -4,6 +4,10 @@ IMPROVEMENTS:
 
 * `vault_database_secret_backend_connection`: Add write-only `password_wo` and `password_wo_version` fields to the `elasticsearch` engine block, so the connection password can be configured without being persisted in Terraform state (parity with the connection-URL engines). ([#2961](https://github.com/hashicorp/terraform-provider-vault/pull/2961))
 
+BUG FIXES:
+
+* `vault_namespace`: Fix `custom_metadata` keys not being removed from Vault when they were removed from the map or set to `null` (e.g. `{ env = null }`). Set `custom_metadata = {}` to remove all metadata. Omitting the `custom_metadata` argument, or setting the whole argument to `null`, leaves existing metadata unchanged. ([#3124](https://github.com/hashicorp/terraform-provider-vault/pull/3124))
+
 ## 5.14.0 (November 24, 2026)
 
 FEATURES:
