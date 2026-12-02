@@ -55,11 +55,13 @@ var (
 	VaultVersion120   = version.Must(version.NewSemver(consts.VaultVersion120))
 	VaultVersion121   = version.Must(version.NewSemver(consts.VaultVersion121))
 	VaultVersion1215  = version.Must(version.NewSemver(consts.VaultVersion1215))
+	VaultVersion12111 = version.Must(version.NewSemver(consts.VaultVersion12111))
 	VaultVersion200   = version.Must(version.NewSemver(consts.VaultVersion200))
 	VaultVersion201   = version.Must(version.NewSemver(consts.VaultVersion201))
 	VaultVersion203   = version.Must(version.NewSemver(consts.VaultVersion203))
 	VaultVersion210   = version.Must(version.NewSemver(consts.VaultVersion210))
 	VaultVersion211   = version.Must(version.NewSemver(consts.VaultVersion211))
+	VaultVersion212   = version.Must(version.NewSemver(consts.VaultVersion212))
 	VaultVersion220   = version.Must(version.NewSemver(consts.VaultVersion220))
 	VaultVersion223   = version.Must(version.NewSemver(consts.VaultVersion223))
 

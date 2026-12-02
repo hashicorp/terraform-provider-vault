@@ -11,6 +11,7 @@ import (
 	"regexp"
 	"strings"
 
+	"github.com/hashicorp/go-version"
 	"github.com/hashicorp/terraform-plugin-sdk/v2/diag"
 	"github.com/hashicorp/terraform-plugin-sdk/v2/helper/schema"
 	"github.com/hashicorp/terraform-plugin-sdk/v2/helper/validation"
@@ -76,6 +77,44 @@ var pkiSecretBooleanFields = []string{
 	consts.FieldServerFlag,
 	consts.FieldUseCSRCommonName,
 	consts.FieldUseCSRSans,
+}
+
+// pkiRoleSupportsCsrExtraNamesOIDs reports whether the target Vault exposes the
+// `csr_extra_names_oids` field on PKI roles:
+//
+//	CE          2.2.0+
+//	Enterprise  1.21.11+, 2.1.2+, 2.2.0+ (not in 1.20.x or 2.0.x)
+func pkiRoleSupportsCsrExtraNamesOIDs(meta interface{}) bool {
+	p, ok := meta.(*provider.ProviderMeta)
+	if !ok {
+		return false
+	}
+	return pkiRoleCsrExtraNamesOIDsSupportedBy(p.GetVaultVersion(), p.IsEnterpriseSupported())
+}
+
+func pkiRoleCsrExtraNamesOIDsSupportedBy(ver *version.Version, enterprise bool) bool {
+	if ver == nil {
+		return false
+	}
+
+	// CE and Enterprise.
+	if ver.GreaterThanOrEqual(provider.VaultVersion220) {
+		return true
+	}
+	if !enterprise {
+		return false
+	}
+
+	// Enterprise backports: 1.21.11+ (before 2.0.0) and 2.1.2+ (before 2.2.0).
+	// 2.2.0+ already returned above.
+	switch {
+	case ver.GreaterThanOrEqual(provider.VaultVersion212):
+		return true
+	case ver.GreaterThanOrEqual(provider.VaultVersion12111) && ver.LessThan(provider.VaultVersion200):
+		return true
+	default:
+		return false
+	}
 }
 
 func pkiRoleResourceCustomizeDiff(_ context.Context, d *schema.ResourceDiff, meta interface{}) error {
@@ -464,6 +503,16 @@ func pkiSecretBackendRoleResource() *schema.Resource {
 					Type: schema.TypeString,
 				},
 			},
+			consts.FieldCsrExtraNamesOIDs: {
+				Type:     schema.TypeList,
+				Optional: true,
+				Description: "A list of OIDs, in dotted-decimal notation, whose values are read from the CSR subject " +
+					"during signing operations and carried through to the issued certificate. OIDs not in this " +
+					"list are dropped from the CSR subject. Requires Vault 2.2.0+, or Vault Enterprise 1.21.11+ / 2.1.2+.",
+				Elem: &schema.Schema{
+					Type: schema.TypeString,
+				},
+			},
 			consts.FieldNotAfter: {
 				Type:     schema.TypeString,
 				Optional: true,
@@ -599,6 +648,14 @@ func pkiSecretBackendRoleCreate(ctx context.Context, d *schema.ResourceData, met
 	if provider.IsAPISupported(meta, provider.VaultVersion220) {
 		if paramSet, ok := d.GetOk(consts.FieldParameterSet); ok {
 			data[consts.FieldParameterSet] = paramSet
+		}
+	}
+
+	if pkiRoleSupportsCsrExtraNamesOIDs(meta) {
+		if v, ok := d.GetOk(consts.FieldCsrExtraNamesOIDs); ok {
+			if list := expandStringSlice(v.([]interface{})); len(list) > 0 {
+				data[consts.FieldCsrExtraNamesOIDs] = list
+			}
 		}
 	}
 
@@ -739,6 +796,15 @@ func pkiSecretBackendRoleRead(_ context.Context, d *schema.ResourceData, meta in
 		}
 	}
 
+	if pkiRoleSupportsCsrExtraNamesOIDs(meta) {
+		if csrExtraNamesOIDs, ok := secret.Data[consts.FieldCsrExtraNamesOIDs]; ok {
+			err = d.Set(consts.FieldCsrExtraNamesOIDs, csrExtraNamesOIDs)
+			if err != nil {
+				return diag.FromErr(err)
+			}
+		}
+	}
+
 	if provider.IsAPISupported(meta, provider.VaultVersion220) && d.Get(consts.FieldKeyType).(string) == "ml-dsa" {
 		if paramSet, ok := secret.Data[consts.FieldParameterSet]; ok {
 			err = d.Set(consts.FieldParameterSet, paramSet)
@@ -845,6 +911,11 @@ func pkiSecretBackendRoleUpdate(ctx context.Context, d *schema.ResourceData, met
 		if paramSet, ok := d.GetOk(consts.FieldParameterSet); ok {
 			data[consts.FieldParameterSet] = paramSet
 		}
+	}
+
+	// always send the list on update so that removing all values clears the field
+	if pkiRoleSupportsCsrExtraNamesOIDs(meta) {
+		data[consts.FieldCsrExtraNamesOIDs] = expandStringSlice(d.Get(consts.FieldCsrExtraNamesOIDs).([]interface{}))
 	}
 
 	_, err := client.Logical().Write(path, data)
