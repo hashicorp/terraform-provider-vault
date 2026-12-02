@@ -1,5 +1,9 @@
 ## Unreleased
 
+IMPROVEMENTS:
+
+* `vault_identity_tpm_group`: Add `member_tpm_names` field to configure group members by TPM name as an alternative to `member_tpm_ids`. The two fields are mutually exclusive. Requires Vault Enterprise 2.2.0+. ([#3137](https://github.com/hashicorp/terraform-provider-vault/pull/3137))
+
 BUG FIXES:
 
 * `vault_namespace`: Fix `custom_metadata` keys not being removed from Vault when they were removed from the map or set to `null` (e.g. `{ env = null }`). Set `custom_metadata = {}` to remove all metadata. Omitting the `custom_metadata` argument, or setting the whole argument to `null`, leaves existing metadata unchanged. ([#3124](https://github.com/hashicorp/terraform-provider-vault/pull/3124))
@@ -31,6 +35,7 @@ IMPROVEMENTS:
 * `vault_pki_secret_backend_root_cert`: Warn when `managed_key_id` or `managed_key_name` is set while `type` is not `"kms"`, or when `key_ref` is set while `type` is not `"existing"`. These configurations are silently ignored by Vault and will now emit a non-blocking warning. ([#3126](https://github.com/hashicorp/terraform-provider-vault/pull/3126))
 * `vault_pki_secret_backend_key`: Warn when `managed_key_id` or `managed_key_name` is set while `type` is not `"kms"`. These configurations are silently ignored by Vault and will now emit a non-blocking warning. ([#3126](https://github.com/hashicorp/terraform-provider-vault/pull/3126))
 * `vault_tpm_auth_backend_role`: Add support for configuring roles using friendly identity names with `tpm_names` and `tpmgroup_names`. Requires Vault Enterprise 2.2.3 or later. ([#3123](https://github.com/hashicorp/terraform-provider-vault/pull/3123))
+
 
 BUG FIXES:
 
