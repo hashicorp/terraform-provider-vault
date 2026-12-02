@@ -407,6 +407,34 @@ func TestPkiSecretBackendRole_basic(t *testing.T) {
 					resource.TestCheckResourceAttr(resourceName, "parameter_set", "ml-dsa-65"),
 				),
 			},
+			{
+				SkipFunc: func() (bool, error) {
+					return !pkiRoleSupportsCsrExtraNamesOIDs(testProvider.Meta()), nil
+				},
+				Config: testPkiSecretBackendRoleConfig_basic(name, backend, 3600, 7200, `csr_extra_names_oids = ["0.9.2342.19200300.100.1.1", "1.2.3.4"]`),
+				Check: resource.ComposeTestCheckFunc(
+					resource.TestCheckResourceAttr(resourceName, "csr_extra_names_oids.#", "2"),
+					resource.TestCheckResourceAttr(resourceName, "csr_extra_names_oids.0", "0.9.2342.19200300.100.1.1"),
+					resource.TestCheckResourceAttr(resourceName, "csr_extra_names_oids.1", "1.2.3.4"),
+				),
+			},
+			{
+				SkipFunc: func() (bool, error) {
+					return !pkiRoleSupportsCsrExtraNamesOIDs(testProvider.Meta()), nil
+				},
+				Config: testPkiSecretBackendRoleConfig_basic(name, backend, 3600, 7200, `csr_extra_names_oids = ["1.2.3.4"]`),
+				Check: resource.ComposeTestCheckFunc(
+					resource.TestCheckResourceAttr(resourceName, "csr_extra_names_oids.#", "1"),
+					resource.TestCheckResourceAttr(resourceName, "csr_extra_names_oids.0", "1.2.3.4"),
+				),
+			},
+			{
+				SkipFunc: func() (bool, error) {
+					return !pkiRoleSupportsCsrExtraNamesOIDs(testProvider.Meta()), nil
+				},
+				Config: testPkiSecretBackendRoleConfig_basic(name, backend, 3600, 7200, ""),
+				Check:  resource.TestCheckResourceAttr(resourceName, "csr_extra_names_oids.#", "0"),
+			},
 		},
 	})
 }

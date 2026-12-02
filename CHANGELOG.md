@@ -1,5 +1,9 @@
 ## Unreleased
 
+FEATURES:
+
+* `vault_pki_secret_backend_role`: Add support for the `csr_extra_names_oids` field. Requires Vault 2.2.0+, or Vault Enterprise 1.21.11+ / 2.1.2+.
+
 BUG FIXES:
 
 * `vault_namespace`: Fix `custom_metadata` keys not being removed from Vault when they were removed from the map or set to `null` (e.g. `{ env = null }`). Set `custom_metadata = {}` to remove all metadata. Omitting the `custom_metadata` argument, or setting the whole argument to `null`, leaves existing metadata unchanged. ([#3124](https://github.com/hashicorp/terraform-provider-vault/pull/3124))

@@ -76,6 +76,8 @@ The following arguments are supported:
 
 * `allowed_user_ids` - (Optional) Defines allowed User IDs
 
+* `csr_extra_names_oids` - (Optional) A list of OIDs in dotted-decimal notation (e.g. `0.9.2342.19200300.100.1.1`) whose values are read from the CSR subject during signing operations and carried through to the issued certificate. Values are validated against applicable role constraints (e.g. `allowed_user_ids` for the userID OID). OIDs not in this list are dropped from the CSR subject. Requires Vault 2.2.0+, or Vault Enterprise 1.21.11+ / 2.1.2+.
+
 * `allowed_uri_sans_template` - (Optional) Flag, if set, `allowed_uri_sans` can be specified using identity template expressions such as `{{identity.entity.aliases.<mount accessor>.name}}`.
 
 * `allowed_other_sans` - (Optional) Defines allowed custom SANs
