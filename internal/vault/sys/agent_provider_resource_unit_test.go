@@ -121,6 +121,8 @@ func TestAgentProviderFrequencyString(t *testing.T) {
 		{name: "seconds", value: int64(86400), want: "24h"},
 		{name: "json number", value: json.Number("3600"), want: "1h"},
 		{name: "duration string", value: "90m", want: "1h30m"},
+		{name: "duration with seconds", value: "1h0m10s", want: "1h0m10s"},
+		{name: "duration with zero seconds", value: "1h0m0s", want: "1h"},
 	}
 	for _, test := range tests {
 		t.Run(test.name, func(t *testing.T) {

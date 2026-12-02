@@ -58,16 +58,24 @@ type AgentProviderResource struct {
 type AgentProviderResourceModel struct {
 	base.BaseModel
 
-	ID                   types.String `tfsdk:"id"`
-	Type                 types.String `tfsdk:"type"`
-	Name                 types.String `tfsdk:"name"`
-	Enabled              types.Bool   `tfsdk:"enabled"`
-	SyncFrequency        types.String `tfsdk:"sync_frequency"`
-	VerifyConnection     types.Bool   `tfsdk:"verify_connection"`
-	CreatedAt            types.String `tfsdk:"created_at"`
-	LastUpdatedAt        types.String `tfsdk:"last_updated_at"`
-	Deleting             types.Bool   `tfsdk:"deleting"`
-	CredentialsWOVersion types.Int64  `tfsdk:"credentials_wo_version"`
+	ID                    types.String `tfsdk:"id"`
+	Type                  types.String `tfsdk:"type"`
+	Name                  types.String `tfsdk:"name"`
+	Enabled               types.Bool   `tfsdk:"enabled"`
+	SyncFrequency         types.String `tfsdk:"sync_frequency"`
+	VerifyConnection      types.Bool   `tfsdk:"verify_connection"`
+	AccessKeyID           types.String `tfsdk:"access_key_id"`
+	SecretAccessKey       types.String `tfsdk:"secret_access_key"`
+	RoleARN               types.String `tfsdk:"role_arn"`
+	ExternalID            types.String `tfsdk:"external_id"`
+	Region                types.String `tfsdk:"region"`
+	IdentityTokenAudience types.String `tfsdk:"identity_token_audience"`
+	IdentityTokenKey      types.String `tfsdk:"identity_token_key"`
+	IdentityTokenTTL      types.String `tfsdk:"identity_token_ttl"`
+	CreatedAt             types.String `tfsdk:"created_at"`
+	LastUpdatedAt         types.String `tfsdk:"last_updated_at"`
+	Deleting              types.Bool   `tfsdk:"deleting"`
+	CredentialsWOVersion  types.Int64  `tfsdk:"credentials_wo_version"`
 }
 
 type agentProviderCredentials struct {
@@ -79,6 +87,7 @@ type agentProviderCredentials struct {
 	identityTokenAudience *string
 	identityTokenKey      *string
 	identityTokenTTL      *string
+	unknown               bool
 }
 
 func NewAgentProviderResource() resource.Resource {
@@ -184,6 +193,10 @@ func (r *AgentProviderResource) ModifyPlan(ctx context.Context, req resource.Mod
 	if resp.Diagnostics.HasError() {
 		return
 	}
+	if credentials.unknown {
+		resp.Diagnostics.Append(resp.Plan.SetAttribute(ctx, path.Root("credentials_wo_version"), types.Int64Unknown())...)
+		return
+	}
 
 	newHash := agentProviderCredentialsHash(credentials)
 	if req.State.Raw.IsNull() {
@@ -244,6 +257,10 @@ func (r *AgentProviderResource) Create(ctx context.Context, req resource.CreateR
 	if resp.Diagnostics.HasError() {
 		return
 	}
+	if credentials.unknown {
+		resp.Diagnostics.AddError("Unknown Provider Credentials", "Provider credentials must be known before creating the agent provider.")
+		return
+	}
 
 	providerType, name := data.Type.ValueString(), data.Name.ValueString()
 	apiPath := fmt.Sprintf(agentProviderPath, providerType, name)
@@ -253,6 +270,11 @@ func (r *AgentProviderResource) Create(ctx context.Context, req resource.CreateR
 	}
 
 	data.ID = types.StringValue(providerType + "/" + name)
+	if agentProviderCredentialsHash(credentials) == "" {
+		data.CredentialsWOVersion = types.Int64Null()
+	} else {
+		data.CredentialsWOVersion = types.Int64Value(1)
+	}
 	if !storeAgentProviderCredentialsHash(ctx, credentials, resp.Private, &resp.Diagnostics) {
 		return
 	}
@@ -262,6 +284,7 @@ func (r *AgentProviderResource) Create(ctx context.Context, req resource.CreateR
 		}
 		return
 	}
+	clearAgentProviderWriteOnlyFields(&data)
 	resp.Diagnostics.Append(resp.State.Set(ctx, &data)...)
 }
 
@@ -286,6 +309,7 @@ func (r *AgentProviderResource) Read(ctx context.Context, req resource.ReadReque
 		resp.State.RemoveResource(ctx)
 		return
 	}
+	clearAgentProviderWriteOnlyFields(&data)
 	resp.Diagnostics.Append(resp.State.Set(ctx, &data)...)
 }
 
@@ -305,6 +329,21 @@ func (r *AgentProviderResource) Update(ctx context.Context, req resource.UpdateR
 	if resp.Diagnostics.HasError() {
 		return
 	}
+	if credentials.unknown {
+		resp.Diagnostics.AddError("Unknown Provider Credentials", "Provider credentials must be known before updating the agent provider.")
+		return
+	}
+
+	var priorState AgentProviderResourceModel
+	resp.Diagnostics.Append(req.State.Get(ctx, &priorState)...)
+	if resp.Diagnostics.HasError() {
+		return
+	}
+	oldHash, diags := agentProviderCredentialsHashFromPrivate(ctx, req.Private)
+	resp.Diagnostics.Append(diags...)
+	if resp.Diagnostics.HasError() {
+		return
+	}
 
 	apiPath := fmt.Sprintf(agentProviderPath, data.Type.ValueString(), data.Name.ValueString())
 	if _, err := vaultClient.Logical().WriteWithContext(ctx, apiPath, agentProviderPayload(data, credentials)); err != nil {
@@ -314,12 +353,20 @@ func (r *AgentProviderResource) Update(ctx context.Context, req resource.UpdateR
 	if !storeAgentProviderCredentialsHash(ctx, credentials, resp.Private, &resp.Diagnostics) {
 		return
 	}
+	if agentProviderCredentialsHash(credentials) == oldHash {
+		data.CredentialsWOVersion = priorState.CredentialsWOVersion
+	} else if !priorState.CredentialsWOVersion.IsNull() && !priorState.CredentialsWOVersion.IsUnknown() {
+		data.CredentialsWOVersion = types.Int64Value(priorState.CredentialsWOVersion.ValueInt64() + 1)
+	} else {
+		data.CredentialsWOVersion = types.Int64Value(1)
+	}
 	if !r.readFromVault(ctx, vaultClient, &data, &resp.Diagnostics) {
 		if !resp.Diagnostics.HasError() {
 			resp.Diagnostics.AddError(errutil.VaultReadResponseNil())
 		}
 		return
 	}
+	clearAgentProviderWriteOnlyFields(&data)
 	resp.Diagnostics.Append(resp.State.Set(ctx, &data)...)
 }
 
@@ -376,12 +423,16 @@ func (r *AgentProviderResource) readFromVault(ctx context.Context, vaultClient *
 		data.LastUpdatedAt = types.StringValue(value)
 	}
 	if value, ok := vaultResp.Data["sync_frequency"]; ok {
-		frequency, err := agentProviderFrequencyString(value)
+		frequency, err := agentProviderFrequencyDuration(value)
 		if err != nil {
 			diags.AddError("Unable to parse provider sync frequency", err.Error())
 			return false
 		}
-		data.SyncFrequency = types.StringValue(frequency)
+		if data.SyncFrequency.IsNull() || data.SyncFrequency.IsUnknown() {
+			data.SyncFrequency = types.StringValue(canonicalProviderDuration(frequency))
+		} else if configured, err := time.ParseDuration(data.SyncFrequency.ValueString()); err != nil || configured != frequency {
+			data.SyncFrequency = types.StringValue(canonicalProviderDuration(frequency))
+		}
 	}
 	return true
 }
@@ -431,9 +482,30 @@ func readAgentProviderCredentials(ctx context.Context, config tfsdk.Config) (age
 		"identity_token_ttl":      &credentials.identityTokenTTL,
 	}
 	for name, value := range fields {
-		diags.Append(config.GetAttribute(ctx, path.Root(name), value)...)
+		var attribute types.String
+		diags.Append(config.GetAttribute(ctx, path.Root(name), &attribute)...)
+		if attribute.IsUnknown() {
+			credentials.unknown = true
+			continue
+		}
+		if attribute.IsNull() {
+			continue
+		}
+		credential := attribute.ValueString()
+		*value = &credential
 	}
 	return credentials, diags
+}
+
+func clearAgentProviderWriteOnlyFields(data *AgentProviderResourceModel) {
+	data.AccessKeyID = types.StringNull()
+	data.SecretAccessKey = types.StringNull()
+	data.RoleARN = types.StringNull()
+	data.ExternalID = types.StringNull()
+	data.Region = types.StringNull()
+	data.IdentityTokenAudience = types.StringNull()
+	data.IdentityTokenKey = types.StringNull()
+	data.IdentityTokenTTL = types.StringNull()
 }
 
 func agentProviderCredentialsHash(credentials agentProviderCredentials) string {
@@ -464,8 +536,27 @@ func agentProviderCredentialsHash(credentials agentProviderCredentials) string {
 	return hex.EncodeToString(hash.Sum(nil))
 }
 
+func agentProviderCredentialsHashFromPrivate(ctx context.Context, private agentProviderPrivateStateReader) (string, diag.Diagnostics) {
+	var diags diag.Diagnostics
+	oldHashBytes, readDiags := private.GetKey(ctx, agentProviderCredentialsHashKey)
+	diags.Append(readDiags...)
+	if diags.HasError() || oldHashBytes == nil {
+		return "", diags
+	}
+	var oldHash string
+	if err := json.Unmarshal(oldHashBytes, &oldHash); err != nil {
+		diags.AddError("Unable to read provider credential version", err.Error())
+		return "", diags
+	}
+	return oldHash, diags
+}
+
 type agentProviderPrivateStateSetter interface {
 	SetKey(context.Context, string, []byte) diag.Diagnostics
+}
+
+type agentProviderPrivateStateReader interface {
+	GetKey(context.Context, string) ([]byte, diag.Diagnostics)
 }
 
 func storeAgentProviderCredentialsHash(ctx context.Context, credentials agentProviderCredentials, private agentProviderPrivateStateSetter, diags *diag.Diagnostics) bool {
@@ -487,6 +578,14 @@ func agentProviderIDParts(id string) (string, string, error) {
 }
 
 func agentProviderFrequencyString(value interface{}) (string, error) {
+	duration, err := agentProviderFrequencyDuration(value)
+	if err != nil {
+		return "", err
+	}
+	return canonicalProviderDuration(duration), nil
+}
+
+func agentProviderFrequencyDuration(value interface{}) (time.Duration, error) {
 	var seconds int64
 	switch typed := value.(type) {
 	case int:
@@ -495,13 +594,13 @@ func agentProviderFrequencyString(value interface{}) (string, error) {
 		seconds = typed
 	case float64:
 		if math.Trunc(typed) != typed {
-			return "", fmt.Errorf("sync_frequency must be a whole number of seconds, got %v", typed)
+			return 0, fmt.Errorf("sync_frequency must be a whole number of seconds, got %v", typed)
 		}
 		seconds = int64(typed)
 	case json.Number:
 		parsed, err := typed.Int64()
 		if err != nil {
-			return "", fmt.Errorf("sync_frequency must be an integer number of seconds: %w", err)
+			return 0, fmt.Errorf("sync_frequency must be an integer number of seconds: %w", err)
 		}
 		seconds = parsed
 	case string:
@@ -510,23 +609,28 @@ func agentProviderFrequencyString(value interface{}) (string, error) {
 		} else {
 			duration, err := time.ParseDuration(typed)
 			if err != nil {
-				return "", fmt.Errorf("sync_frequency must be seconds or a duration: %w", err)
+				return 0, fmt.Errorf("sync_frequency must be seconds or a duration: %w", err)
 			}
-			return canonicalProviderDuration(duration), nil
+			if duration < 0 {
+				return 0, fmt.Errorf("sync_frequency cannot be negative: %s", typed)
+			}
+			return duration, nil
 		}
 	default:
-		return "", fmt.Errorf("unexpected sync_frequency type %T", value)
+		return 0, fmt.Errorf("unexpected sync_frequency type %T", value)
 	}
 	if seconds < 0 || seconds > math.MaxInt64/int64(time.Second) {
-		return "", fmt.Errorf("sync_frequency seconds are out of range: %d", seconds)
+		return 0, fmt.Errorf("sync_frequency seconds are out of range: %d", seconds)
 	}
-	return canonicalProviderDuration(time.Duration(seconds) * time.Second), nil
+	return time.Duration(seconds) * time.Second, nil
 }
 
 func canonicalProviderDuration(duration time.Duration) string {
 	value := duration.String()
-	value = strings.TrimSuffix(value, "0s")
-	if strings.HasSuffix(value, "h0m") {
+	if duration%time.Minute == 0 {
+		value = strings.TrimSuffix(value, "0s")
+	}
+	if duration%time.Hour == 0 {
 		value = strings.TrimSuffix(value, "0m")
 	}
 	return value
