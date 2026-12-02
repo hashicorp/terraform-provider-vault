@@ -4,6 +4,10 @@ IMPROVEMENTS:
 
 * `vault_kmip_secret_role`: Add `deactivated_object_operations` parameter to allow specifying KMIP operations permitted on deactivated objects. Requires Vault 2.3 or later. ([#3113](https://github.com/hashicorp/terraform-provider-vault/pull/3113))
 
+BUG FIXES:
+
+* `vault_namespace`: Fix `custom_metadata` keys not being removed from Vault when they were removed from the map or set to `null` (e.g. `{ env = null }`). Set `custom_metadata = {}` to remove all metadata. Omitting the `custom_metadata` argument, or setting the whole argument to `null`, leaves existing metadata unchanged. ([#3124](https://github.com/hashicorp/terraform-provider-vault/pull/3124))
+
 ## 5.14.0 (November 24, 2026)
 
 FEATURES:
