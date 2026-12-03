@@ -418,16 +418,16 @@ func TestAccIdentityTPMGroup_memberTPMNames(t *testing.T) {
 				},
 			},
 			{
-				// Step 2: Import. Vault cannot return member_tpm_names so we ignore that field
-				// during import verification. After import the state will have member_tpm_ids
-				// populated (the IDs Vault resolved from the names); a subsequent plan will show
-				// an in-place update to switch back to names mode.
+				// Step 2: Import. Vault cannot return member_tpm_names so we ignore both
+				// representation fields (member_tpm_names and member_tpm_ids) during import
+				// verification. After import the state will have member_tpm_ids populated with
+				// the IDs Vault resolved from the names.
 				ResourceName:                         resourceName,
 				ImportState:                          true,
 				ImportStateIdFunc:                    testAccIdentityTPMGroupImportStateIdFunc(resourceName),
 				ImportStateVerify:                    true,
 				ImportStateVerifyIdentifierAttribute: "tpm_group_id",
-				ImportStateVerifyIgnore:              []string{"member_tpm_names"},
+				ImportStateVerifyIgnore:              []string{"member_tpm_names", "member_tpm_ids"},
 			},
 			{
 				// Step 3: Remove one member name. Only tpmOneName remains.
@@ -584,6 +584,10 @@ EOT
 `, config.tpmOneName, config.tpmOnePublicKey, config.tpmTwoName, config.tpmTwoPublicKey)
 
 	groupResource := `resource "vault_identity_tpm_group" "test" {
+	 depends_on = [
+	   vault_identity_tpm.one,
+	   vault_identity_tpm.two,
+	 ]
 `
 
 	if config.name != "" {

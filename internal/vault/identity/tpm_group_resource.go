@@ -167,7 +167,7 @@ func (r *IdentityTPMGroupResource) Create(ctx context.Context, req resource.Crea
 		return
 	}
 
-	resp.Diagnostics.Append(r.populateDataModelFromAPI(ctx, &data, secret)...)
+	resp.Diagnostics.Append(r.populateDataModelFromAPI(ctx, vaultClient, &data, secret)...)
 	if resp.Diagnostics.HasError() {
 		return
 	}
@@ -199,7 +199,7 @@ func (r *IdentityTPMGroupResource) Read(ctx context.Context, req resource.ReadRe
 		return
 	}
 
-	resp.Diagnostics.Append(r.populateDataModelFromAPI(ctx, &data, secret)...)
+	resp.Diagnostics.Append(r.populateDataModelFromAPI(ctx, vaultClient, &data, secret)...)
 	if resp.Diagnostics.HasError() {
 		return
 	}
@@ -250,7 +250,7 @@ func (r *IdentityTPMGroupResource) Update(ctx context.Context, req resource.Upda
 		return
 	}
 
-	resp.Diagnostics.Append(r.populateDataModelFromAPI(ctx, &data, secret)...)
+	resp.Diagnostics.Append(r.populateDataModelFromAPI(ctx, vaultClient, &data, secret)...)
 	if resp.Diagnostics.HasError() {
 		return
 	}
@@ -333,7 +333,39 @@ func (r *IdentityTPMGroupResource) getAPIModel(ctx context.Context, data *Identi
 	return requestBody, nil
 }
 
-func (r *IdentityTPMGroupResource) populateDataModelFromAPI(ctx context.Context, data *IdentityTPMGroupModel, resp *api.Secret) diag.Diagnostics {
+func (r *IdentityTPMGroupResource) resolveTPMIDsToNames(ctx context.Context, vaultClient *api.Client, ids []string) ([]string, diag.Diagnostics) {
+	var diags diag.Diagnostics
+	names := make([]string, 0, len(ids))
+	for _, id := range ids {
+		secret, err := vaultClient.Logical().ReadWithContext(ctx, fmt.Sprintf("identity/tpm/id/%s", id))
+		if err != nil {
+			diags.AddError(
+				"Failed to read TPM by ID",
+				fmt.Sprintf("Error reading TPM ID %q to resolve name: %s", id, err.Error()),
+			)
+			return nil, diags
+		}
+		if secret == nil || secret.Data == nil {
+			diags.AddError(
+				"TPM not found",
+				fmt.Sprintf("TPM with ID %q was not found in Vault.", id),
+			)
+			return nil, diags
+		}
+		var tpmResp identityTPMAPIModel
+		if err := model.ToAPIModel(secret.Data, &tpmResp); err != nil {
+			diags.AddError(
+				"Unable to translate TPM response data",
+				fmt.Sprintf("Error decoding TPM data for ID %q: %s", id, err.Error()),
+			)
+			return nil, diags
+		}
+		names = append(names, tpmResp.Name)
+	}
+	return names, diags
+}
+
+func (r *IdentityTPMGroupResource) populateDataModelFromAPI(ctx context.Context, vaultClient *api.Client, data *IdentityTPMGroupModel, resp *api.Secret) diag.Diagnostics {
 	if resp == nil || resp.Data == nil {
 		return diag.Diagnostics{
 			diag.NewErrorDiagnostic("Missing data in API response", "The API response or response data was nil."),
@@ -354,11 +386,25 @@ func (r *IdentityTPMGroupResource) populateDataModelFromAPI(ctx context.Context,
 	// member_tpm_names and member_tpm_ids are mutually exclusive. Vault always stores and
 	// returns member_tpm_ids (it resolves names to IDs on write). It never returns
 	// member_tpm_names in a GET response.
-	// When the user configured member_tpm_names: preserve MemberTPMNames in state
+	// When the user configured member_tpm_names: resolve the returned member_tpm_ids to names
+	// via Vault's identity/tpm/id/ API and reflect them in MemberTPMNames so drift is detected.
 	// When the user configured member_tpm_ids (or neither): populate MemberTPMIDs from the
 	// Vault response as usual, and ensure MemberTPMNames is null in state.
 	if !data.MemberTPMNames.IsNull() && !data.MemberTPMNames.IsUnknown() {
 		data.MemberTPMIDs = types.SetNull(types.StringType)
+		if len(readResp.MemberTPMIDs) == 0 {
+			data.MemberTPMNames, _ = types.SetValueFrom(ctx, types.StringType, []string{})
+		} else {
+			names, nameDiags := r.resolveTPMIDsToNames(ctx, vaultClient, readResp.MemberTPMIDs)
+			if nameDiags.HasError() {
+				return nameDiags
+			}
+			memberTPMNames, memberDiags := types.SetValueFrom(ctx, types.StringType, names)
+			if memberDiags.HasError() {
+				return memberDiags
+			}
+			data.MemberTPMNames = memberTPMNames
+		}
 	} else {
 		if len(readResp.MemberTPMIDs) == 0 {
 			if data.MemberTPMIDs.IsNull() {
