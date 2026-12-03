@@ -35,7 +35,6 @@ func TestAccAgentProvider(t *testing.T) {
 					resource.TestCheckResourceAttr(resourceName, "enabled", "false"),
 					resource.TestCheckResourceAttr(resourceName, "sync_frequency", "1h"),
 					resource.TestCheckResourceAttr(resourceName, "verify_connection", "false"),
-					resource.TestCheckResourceAttr(resourceName, "deleting", "false"),
 					resource.TestCheckResourceAttrSet(resourceName, "created_at"),
 					resource.TestCheckResourceAttrSet(resourceName, "last_updated_at"),
 					resource.TestCheckResourceAttr(resourceName, "credentials_wo_version", "1"),

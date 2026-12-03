@@ -56,10 +56,10 @@ func TestAgentProviderPayload(t *testing.T) {
 		Enabled:          types.BoolValue(false),
 		SyncFrequency:    types.StringValue("24h"),
 		VerifyConnection: types.BoolValue(false),
-	}, agentProviderCredentials{
-		accessKeyID: &accessKeyID,
-		region:      &emptyRegion,
-	})
+	}, AgentProviderResourceModel{
+		AccessKeyID: types.StringValue(accessKeyID),
+		Region:      types.StringValue(emptyRegion),
+	}, true)
 
 	if payload["enabled"] != false {
 		t.Fatalf("enabled = %v, want false", payload["enabled"])
@@ -79,16 +79,23 @@ func TestAgentProviderPayload(t *testing.T) {
 	if _, ok := payload["secret_access_key"]; ok {
 		t.Fatal("secret_access_key should be omitted when unset")
 	}
+
+	payload = agentProviderPayload(AgentProviderResourceModel{}, AgentProviderResourceModel{
+		AccessKeyID: types.StringValue(accessKeyID),
+	}, false)
+	if _, ok := payload["access_key_id"]; ok {
+		t.Fatal("write-only credential should be omitted when unchanged")
+	}
 }
 
 func TestAgentProviderCredentialsHash(t *testing.T) {
-	if got := agentProviderCredentialsHash(agentProviderCredentials{}); got != "" {
+	if got := agentProviderCredentialsHash(AgentProviderResourceModel{}); got != "" {
 		t.Fatalf("empty credentials hash = %q, want empty", got)
 	}
 	firstSecret := "not-for-state-v1"
 	secondSecret := "not-for-state-v2"
-	firstHash := agentProviderCredentialsHash(agentProviderCredentials{secretAccessKey: &firstSecret})
-	secondHash := agentProviderCredentialsHash(agentProviderCredentials{secretAccessKey: &secondSecret})
+	firstHash := agentProviderCredentialsHash(AgentProviderResourceModel{SecretAccessKey: types.StringValue(firstSecret)})
+	secondHash := agentProviderCredentialsHash(AgentProviderResourceModel{SecretAccessKey: types.StringValue(secondSecret)})
 	if firstHash == "" || firstHash == firstSecret {
 		t.Fatalf("unexpected credentials hash %q", firstHash)
 	}
@@ -112,21 +119,22 @@ func TestAgentProviderIDParts(t *testing.T) {
 	}
 }
 
-func TestAgentProviderFrequencyString(t *testing.T) {
+func TestAgentProviderFrequency(t *testing.T) {
 	tests := []struct {
-		name  string
-		value interface{}
-		want  string
+		name       string
+		value      interface{}
+		configured types.String
+		want       string
 	}{
-		{name: "seconds", value: int64(86400), want: "24h"},
-		{name: "json number", value: json.Number("3600"), want: "1h"},
-		{name: "duration string", value: "90m", want: "1h30m"},
-		{name: "duration with seconds", value: "1h0m10s", want: "1h0m10s"},
-		{name: "duration with zero seconds", value: "1h0m0s", want: "1h"},
+		{name: "seconds", value: int64(86400), configured: types.StringValue("24h"), want: "24h"},
+		{name: "json number", value: json.Number("3600"), want: "1h0m0s"},
+		{name: "duration string", value: "90m", configured: types.StringValue("90m"), want: "90m"},
+		{name: "duration with seconds", value: "1h0m10s", configured: types.StringValue("1h10s"), want: "1h10s"},
+		{name: "configured duration differs", value: "1h10s", configured: types.StringValue("90m"), want: "1h0m10s"},
 	}
 	for _, test := range tests {
 		t.Run(test.name, func(t *testing.T) {
-			got, err := agentProviderFrequencyString(test.value)
+			got, err := agentProviderFrequency(test.value, test.configured)
 			if err != nil {
 				t.Fatal(err)
 			}
@@ -137,8 +145,8 @@ func TestAgentProviderFrequencyString(t *testing.T) {
 	}
 
 	for _, invalid := range []interface{}{float64(1.5), int64(-1), "not-a-duration"} {
-		if _, err := agentProviderFrequencyString(invalid); err == nil {
-			t.Errorf("agentProviderFrequencyString(%v) succeeded, want error", invalid)
+		if _, err := agentProviderFrequency(invalid, types.StringNull()); err == nil {
+			t.Errorf("agentProviderFrequency(%v) succeeded, want error", invalid)
 		}
 	}
 }

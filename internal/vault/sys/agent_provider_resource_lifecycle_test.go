@@ -20,7 +20,10 @@ import (
 func TestAgentProviderResourceLifecycle(t *testing.T) {
 	var mu sync.Mutex
 	configs := map[string]map[string]interface{}{}
-	var writes []map[string]interface{}
+	var writes []struct {
+		name    string
+		payload map[string]interface{}
+	}
 
 	server := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
 		if r.URL.Path == "/v1/auth/token/lookup-self" {
@@ -53,10 +56,20 @@ func TestAgentProviderResourceLifecycle(t *testing.T) {
 				http.Error(w, err.Error(), http.StatusBadRequest)
 				return
 			}
-			payload["sync_frequency"] = int64(duration / time.Second)
 			mu.Lock()
-			configs[name] = payload
-			writes = append(writes, payload)
+			current := make(map[string]interface{}, len(configs[name])+len(payload))
+			for key, value := range configs[name] {
+				current[key] = value
+			}
+			for key, value := range payload {
+				current[key] = value
+			}
+			current["sync_frequency"] = int64(duration / time.Second)
+			configs[name] = current
+			writes = append(writes, struct {
+				name    string
+				payload map[string]interface{}
+			}{name, payload})
 			mu.Unlock()
 			w.WriteHeader(http.StatusNoContent)
 		case http.MethodGet:
@@ -75,7 +88,6 @@ func TestAgentProviderResourceLifecycle(t *testing.T) {
 					"sync_frequency":  payload["sync_frequency"],
 					"created_at":      "2026-01-01T00:00:00Z",
 					"last_updated_at": "2026-01-01T00:00:00Z",
-					"deleting":        false,
 				},
 			})
 		case http.MethodDelete:
@@ -130,15 +142,26 @@ func TestAgentProviderResourceLifecycle(t *testing.T) {
 
 	mu.Lock()
 	defer mu.Unlock()
-	foundResolvedCredential := false
+	foundResolvedCredential, foundCredentialUpdate, omittedUnchangedCredential := false, false, false
 	for _, payload := range writes {
-		if payload["access_key_id"] == "2026-01-01T00:00:00Z" {
+		if payload.name == "destination" && payload.payload["access_key_id"] == "2026-01-01T00:00:00Z" {
 			foundResolvedCredential = true
-			break
+		}
+		if payload.name == "source" && payload.payload["secret_access_key"] == "test-secret-v2" {
+			foundCredentialUpdate = true
+		}
+		if payload.name == "destination" && payload.payload["sync_frequency"] == "90m" && payload.payload["access_key_id"] == nil {
+			omittedUnchangedCredential = true
 		}
 	}
 	if !foundResolvedCredential {
 		t.Fatal("unknown access_key_id from another resource was not resolved and written")
+	}
+	if !foundCredentialUpdate {
+		t.Fatal("changed write-only credential was not automatically sent on update")
+	}
+	if !omittedUnchangedCredential {
+		t.Fatal("unchanged credentials were sent during an unrelated update")
 	}
 }
 

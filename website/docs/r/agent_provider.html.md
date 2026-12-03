@@ -76,10 +76,9 @@ All credential arguments are write-only and are not stored in Terraform state. V
 In addition to the arguments above, the following attributes are exported:
 
 * `id` - Provider identifier in the format `<type>/<name>`.
-* `credentials_wo_version` - Provider-managed version used to detect changes to write-only credentials.
+* `credentials_wo_version` - Computed version that changes when write-only credentials change.
 * `created_at` - Timestamp when the provider configuration was created.
 * `last_updated_at` - Timestamp when the provider configuration was last updated.
-* `deleting` - Whether Vault is asynchronously deleting the provider configuration.
 
 ## Import
 
