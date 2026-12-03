@@ -266,6 +266,7 @@ func (p *fwprovider) Resources(ctx context.Context) []func() resource.Resource {
 		sys.NewPluginRuntimeResource,
 		sys.NewOAuthResourceServerConfigProfileResource,
 		sys.NewAgentRegistrationResource,
+		sys.NewAgentProviderResource,
 		config.NewSysConfigCORSResource,
 		sysconfig.NewControlGroupConfigResource,
 		sys.NewRaftSnapshotAgentConfigResource,
