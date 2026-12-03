@@ -3,6 +3,7 @@
 IMPROVEMENTS:
 
 * `vault_tpm_auth_backend_role`: Add support for configuring roles using friendly identity names with `tpm_names` and `tpmgroup_names`. Requires Vault Enterprise 2.2.3 or later. ([#3123](https://github.com/hashicorp/terraform-provider-vault/pull/3123))
+* `vault_kmip_secret_role`: Add `deactivated_object_operations` parameter to allow specifying KMIP operations permitted on deactivated objects. Requires Vault 2.3 or later. ([#3113](https://github.com/hashicorp/terraform-provider-vault/pull/3113))
 
 BUG FIXES:
 
