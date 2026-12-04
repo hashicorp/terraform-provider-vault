@@ -369,11 +369,197 @@ func TestAccIdentityTPMGroup_memberTPMIds(t *testing.T) {
 	})
 }
 
+// TestAccIdentityTPMGroup_memberTPMNames verifies member_tpm_names field behavior:
+// - Creating with member TPM names and verifying they're preserved in state
+// - Import ignores member_tpm_names (Vault cannot echo them back — it only stores resolved IDs)
+// - Removing one name updates Vault membership
+// - Omitting member_tpm_names clears all members in Vault
+func TestAccIdentityTPMGroup_memberTPMNames(t *testing.T) {
+	resourceName := "vault_identity_tpm_group.test"
+	groupName := acctest.RandomWithPrefix("tpm-group")
+	tpmOnePublicKey := testutil.GenerateRSAPublicKeyPEM(t, 2048)
+	tpmTwoPublicKey := testutil.GenerateRSAPublicKeyPEM(t, 2048)
+	tpmOneName := acctest.RandomWithPrefix("tpm-one")
+	tpmTwoName := acctest.RandomWithPrefix("tpm-two")
+	var tpmGroupID string
+
+	resource.ParallelTest(t, resource.TestCase{
+		PreCheck: func() {
+			acctestutil.TestEntPreCheck(t)
+			acctestutil.SkipIfAPIVersionLT(t, provider.VaultVersion223)
+		},
+		ProtoV5ProviderFactories: providertest.ProtoV5ProviderFactories,
+		Steps: []resource.TestStep{
+			{
+				// Step 1: Create group with two members referenced by name.
+				// member_tpm_names are preserved in state; member_tpm_ids should be null.
+				Config: testAccIdentityTPMGroupConfigWithTPMNames(tpmGroupConfigFields{
+					name:            groupName,
+					tpmOnePublicKey: tpmOnePublicKey,
+					tpmTwoPublicKey: tpmTwoPublicKey,
+					tpmOneName:      tpmOneName,
+					tpmTwoName:      tpmTwoName,
+					memberTPMNames:  fmt.Sprintf(`["%s", "%s"]`, tpmOneName, tpmTwoName),
+				}),
+				Check: resource.ComposeTestCheckFunc(
+					resource.TestCheckResourceAttrWith(resourceName, "tpm_group_id", func(value string) error {
+						tpmGroupID = value
+						return nil
+					}),
+					resource.TestCheckResourceAttr(resourceName, "member_tpm_names.#", "2"),
+					resource.TestCheckTypeSetElemAttr(resourceName, "member_tpm_names.*", tpmOneName),
+					resource.TestCheckTypeSetElemAttr(resourceName, "member_tpm_names.*", tpmTwoName),
+					resource.TestCheckNoResourceAttr(resourceName, "member_tpm_ids.#"),
+				),
+				ConfigPlanChecks: resource.ConfigPlanChecks{
+					PostApplyPostRefresh: []plancheck.PlanCheck{
+						plancheck.ExpectEmptyPlan(),
+					},
+				},
+			},
+			{
+				// Step 2: Import. Vault cannot return member_tpm_names so we ignore both
+				// representation fields (member_tpm_names and member_tpm_ids) during import
+				// verification. After import the state will have member_tpm_ids populated with
+				// the IDs Vault resolved from the names.
+				ResourceName:                         resourceName,
+				ImportState:                          true,
+				ImportStateIdFunc:                    testAccIdentityTPMGroupImportStateIdFunc(resourceName),
+				ImportStateVerify:                    true,
+				ImportStateVerifyIdentifierAttribute: "tpm_group_id",
+				ImportStateVerifyIgnore:              []string{"member_tpm_names", "member_tpm_ids"},
+			},
+			{
+				// Step 3: Remove one member name. Only tpmOneName remains.
+				Config: testAccIdentityTPMGroupConfigWithTPMNames(tpmGroupConfigFields{
+					name:            groupName,
+					tpmOnePublicKey: tpmOnePublicKey,
+					tpmTwoPublicKey: tpmTwoPublicKey,
+					tpmOneName:      tpmOneName,
+					tpmTwoName:      tpmTwoName,
+					memberTPMNames:  fmt.Sprintf(`["%s"]`, tpmOneName),
+				}),
+				Check: resource.ComposeTestCheckFunc(
+					resource.TestCheckResourceAttrWith(resourceName, "tpm_group_id", func(value string) error {
+						if value != tpmGroupID {
+							return fmt.Errorf("expected tpm_group_id to remain %q, got %q", tpmGroupID, value)
+						}
+						return nil
+					}),
+					resource.TestCheckResourceAttr(resourceName, "member_tpm_names.#", "1"),
+					resource.TestCheckTypeSetElemAttr(resourceName, "member_tpm_names.*", tpmOneName),
+				),
+				ConfigPlanChecks: resource.ConfigPlanChecks{
+					PreApply: []plancheck.PlanCheck{
+						plancheck.ExpectResourceAction(resourceName, plancheck.ResourceActionUpdate),
+					},
+					PostApplyPostRefresh: []plancheck.PlanCheck{
+						plancheck.ExpectEmptyPlan(),
+					},
+				},
+			},
+			{
+				// Step 4: Omit member_tpm_names entirely — clears all members in Vault.
+				Config: testAccIdentityTPMGroupConfigWithTPMNames(tpmGroupConfigFields{
+					name:            groupName,
+					tpmOnePublicKey: tpmOnePublicKey,
+					tpmTwoPublicKey: tpmTwoPublicKey,
+					tpmOneName:      tpmOneName,
+					tpmTwoName:      tpmTwoName,
+				}),
+				Check: resource.ComposeTestCheckFunc(
+					resource.TestCheckResourceAttrWith(resourceName, "tpm_group_id", func(value string) error {
+						if value != tpmGroupID {
+							return fmt.Errorf("expected tpm_group_id to remain %q, got %q", tpmGroupID, value)
+						}
+						return nil
+					}),
+					resource.TestCheckResourceAttr(resourceName, "member_tpm_ids.#", "0"),
+					resource.TestCheckNoResourceAttr(resourceName, "member_tpm_names.#"),
+				),
+				ConfigPlanChecks: resource.ConfigPlanChecks{
+					PreApply: []plancheck.PlanCheck{
+						plancheck.ExpectResourceAction(resourceName, plancheck.ResourceActionUpdate),
+					},
+					PostApplyPostRefresh: []plancheck.PlanCheck{
+						plancheck.ExpectEmptyPlan(),
+					},
+				},
+			},
+		},
+	})
+}
+
+// TestAccIdentityTPMGroup_memberTPMNames_deletedMember verifies that when a member TPM
+// is deleted out-of-band in Vault, Read gracefully handles the missing TPM (skips it with
+// a warning) and refreshes state with only the remaining members.
+func TestAccIdentityTPMGroup_memberTPMNames_deletedMember(t *testing.T) {
+	resourceName := "vault_identity_tpm_group.test"
+	groupName := acctest.RandomWithPrefix("tpm-group")
+	tpmOnePublicKey := testutil.GenerateRSAPublicKeyPEM(t, 2048)
+	tpmTwoPublicKey := testutil.GenerateRSAPublicKeyPEM(t, 2048)
+	tpmOneName := acctest.RandomWithPrefix("tpm-one")
+	tpmTwoName := acctest.RandomWithPrefix("tpm-two")
+
+	resource.ParallelTest(t, resource.TestCase{
+		PreCheck: func() {
+			acctestutil.TestEntPreCheck(t)
+			acctestutil.SkipIfAPIVersionLT(t, provider.VaultVersion223)
+		},
+		ProtoV5ProviderFactories: providertest.ProtoV5ProviderFactories,
+		Steps: []resource.TestStep{
+			{
+				// Step 1: Create group with two members referenced by name.
+				Config: testAccIdentityTPMGroupConfigWithTPMNames(tpmGroupConfigFields{
+					name:            groupName,
+					tpmOnePublicKey: tpmOnePublicKey,
+					tpmTwoPublicKey: tpmTwoPublicKey,
+					tpmOneName:      tpmOneName,
+					tpmTwoName:      tpmTwoName,
+					memberTPMNames:  fmt.Sprintf(`["%s", "%s"]`, tpmOneName, tpmTwoName),
+				}),
+				Check: resource.ComposeTestCheckFunc(
+					resource.TestCheckResourceAttr(resourceName, "member_tpm_names.#", "2"),
+					resource.TestCheckTypeSetElemAttr(resourceName, "member_tpm_names.*", tpmOneName),
+					resource.TestCheckTypeSetElemAttr(resourceName, "member_tpm_names.*", tpmTwoName),
+				),
+			},
+			{
+				// Step 2: Delete one member TPM out-of-band directly via the Vault API.
+				// A refresh will skip the deleted member gracefully and state will reflect
+				// only the remaining member.
+				PreConfig: func() {
+					client := acctestutil.TestProvider.Meta().(*provider.ProviderMeta).MustGetClient()
+					_, err := client.Logical().Delete(fmt.Sprintf("identity/tpm/name/%s", tpmTwoName))
+					if err != nil {
+						t.Fatalf("failed to delete TPM %q out-of-band: %s", tpmTwoName, err)
+					}
+				},
+				Config: testAccIdentityTPMGroupConfigWithTPMNames(tpmGroupConfigFields{
+					name:            groupName,
+					tpmOnePublicKey: tpmOnePublicKey,
+					tpmTwoPublicKey: tpmTwoPublicKey,
+					tpmOneName:      tpmOneName,
+					tpmTwoName:      tpmTwoName,
+					memberTPMNames:  fmt.Sprintf(`["%s"]`, tpmOneName),
+				}),
+				Check: resource.ComposeTestCheckFunc(
+					resource.TestCheckResourceAttr(resourceName, "member_tpm_names.#", "1"),
+					resource.TestCheckTypeSetElemAttr(resourceName, "member_tpm_names.*", tpmOneName),
+				),
+			},
+		},
+	})
+}
+
 type tpmGroupConfigFields struct {
 	name            string
 	tpmOnePublicKey string
 	tpmTwoPublicKey string
+	tpmOneName      string
+	tpmTwoName      string
 	memberTPMIds    string
+	memberTPMNames  string
 	metadata        string
 }
 
@@ -406,6 +592,11 @@ EOT
 `, config.memberTPMIds)
 	}
 
+	if config.memberTPMNames != "" {
+		groupResource += fmt.Sprintf(`  member_tpm_names = %s
+`, config.memberTPMNames)
+	}
+
 	if config.metadata != "" {
 		groupResource += fmt.Sprintf(`  metadata = %s
 `, config.metadata)
@@ -430,6 +621,53 @@ resource "vault_identity_tpm" "two" {
 EOT
 }
 `, tpmOnePublicKey, tpmTwoPublicKey)
+}
+
+// testAccIdentityTPMGroupConfigWithTPMNames renders TPM resources with explicit names and
+// a TPM group referencing those members via member_tpm_names.
+func testAccIdentityTPMGroupConfigWithTPMNames(config tpmGroupConfigFields) string {
+	tpmResources := fmt.Sprintf(`
+resource "vault_identity_tpm" "one" {
+  name              = "%s"
+  tpm_ek_public_key = <<EOT
+%s
+EOT
+}
+
+resource "vault_identity_tpm" "two" {
+  name              = "%s"
+  tpm_ek_public_key = <<EOT
+%s
+EOT
+}
+
+`, config.tpmOneName, config.tpmOnePublicKey, config.tpmTwoName, config.tpmTwoPublicKey)
+
+	groupResource := `resource "vault_identity_tpm_group" "test" {
+	 depends_on = [
+	   vault_identity_tpm.one,
+	   vault_identity_tpm.two,
+	 ]
+`
+
+	if config.name != "" {
+		groupResource += fmt.Sprintf(`  name = "%s"
+`, config.name)
+	}
+
+	if config.memberTPMNames != "" {
+		groupResource += fmt.Sprintf(`  member_tpm_names = %s
+`, config.memberTPMNames)
+	}
+
+	if config.metadata != "" {
+		groupResource += fmt.Sprintf(`  metadata = %s
+`, config.metadata)
+	}
+
+	groupResource += `}`
+
+	return tpmResources + groupResource
 }
 
 func testAccIdentityTPMGroupImportStateIdFunc(resourceName string) resource.ImportStateIdFunc {

@@ -39,6 +39,20 @@ resource "vault_identity_tpm_group" "production_servers" {
     team        = "platform"
   }
 }
+
+resource "vault_identity_tpm_group" "production_servers_by_name" {
+  name = "production-servers"
+
+  member_tpm_names = [
+    "production-server-01",
+    "production-server-02",
+  ]
+
+  metadata = {
+    environment = "production"
+    team        = "platform"
+  }
+}
 ```
 
 ## Argument Reference
@@ -53,6 +67,11 @@ The following arguments are supported:
 
 * `member_tpm_ids` - (Optional) Set of TPM IDs that are members of this TPM group.
   These are the unique IDs assigned by Vault to TPM records (SHA256 of the EK public key).
+
+* `member_tpm_names` - (Optional) Set of TPM names that are members of this TPM group.
+  Alternative to `member_tpm_ids`. Vault resolves names to IDs server-side. Cannot be
+  used together with `member_tpm_ids`. Note: these values are not stored by Vault and
+  will not be present in state after import. Requires Vault Enterprise 2.2.3 or later.
 
 * `metadata` - (Optional) A map of additional metadata to associate with the TPM group.
 
