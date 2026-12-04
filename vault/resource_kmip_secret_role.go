@@ -422,14 +422,14 @@ func kmipSecretRoleDelete(d *schema.ResourceData, meta interface{}) error {
 	if e != nil {
 		return e
 	}
-	roleListPath := d.Id()
+	rolePath := d.Id()
 
-	log.Printf("[DEBUG] Deleting KMIP role %s", roleListPath)
-	_, err := client.Logical().Delete(roleListPath)
+	log.Printf("[DEBUG] Deleting KMIP role %s", rolePath)
+	_, err := client.Logical().Delete(rolePath)
 	if err != nil {
-		return fmt.Errorf("error deleting role %s", roleListPath)
+		return fmt.Errorf("error deleting role %s", rolePath)
 	}
-	log.Printf("[DEBUG] Deleted KMIP role %q", roleListPath)
+	log.Printf("[DEBUG] Deleted KMIP role %q", rolePath)
 
 	return nil
 }

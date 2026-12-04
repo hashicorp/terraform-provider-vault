@@ -8,6 +8,7 @@ import (
 	"fmt"
 	"testing"
 
+	"github.com/hashicorp/terraform-plugin-sdk/v2/terraform"
 	"github.com/hashicorp/terraform-plugin-testing/helper/acctest"
 	"github.com/hashicorp/terraform-plugin-testing/helper/resource"
 
@@ -73,4 +74,75 @@ resource "vault_kmip_secret_scope" "test" {
     path = vault_kmip_secret_backend.kmip.path
     scope = "test"
 }`, path, listenAddr)
+}
+
+func TestKmipSecretScopeImportState(t *testing.T) {
+	tests := []struct {
+		name          string
+		id            string
+		expectErr     bool
+		expectedPath  string
+		expectedScope string
+	}{
+		{
+			name:          "multi segment mount path",
+			id:            "kmip/org-name/scope/scope-name",
+			expectedPath:  "kmip/org-name",
+			expectedScope: "scope-name",
+		},
+		{
+			name:          "mount path literally named kmip",
+			id:            "kmip/scope/scope-name",
+			expectedPath:  "kmip",
+			expectedScope: "scope-name",
+		},
+		{
+			name:      "missing mount path",
+			id:        "scope/scope-name",
+			expectErr: true,
+		},
+		{
+			name:      "missing scope marker",
+			id:        "kmip/org-name/scope-name",
+			expectErr: true,
+		},
+		{
+			name:      "empty mount path",
+			id:        "/scope/scope-name",
+			expectErr: true,
+		},
+		{
+			name:      "too few segments",
+			id:        "scope",
+			expectErr: true,
+		},
+	}
+
+	for _, tc := range tests {
+		t.Run(tc.name, func(t *testing.T) {
+			d := kmipSecretScopeResource().Data(&terraform.InstanceState{ID: tc.id})
+
+			results, err := kmipSecretScopeImportState(context.Background(), d, nil)
+			if tc.expectErr {
+				if err == nil {
+					t.Fatalf("expected an error for ID %q, got none", tc.id)
+				}
+				return
+			}
+			if err != nil {
+				t.Fatalf("unexpected error for ID %q: %s", tc.id, err)
+			}
+			if len(results) != 1 {
+				t.Fatalf("expected 1 result for ID %q, got %d", tc.id, len(results))
+			}
+
+			got := results[0]
+			if v := got.Get(consts.FieldPath).(string); v != tc.expectedPath {
+				t.Errorf("path = %q, want %q", v, tc.expectedPath)
+			}
+			if v := got.Get(consts.FieldScope).(string); v != tc.expectedScope {
+				t.Errorf("scope = %q, want %q", v, tc.expectedScope)
+			}
+		})
+	}
 }
