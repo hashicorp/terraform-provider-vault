@@ -130,8 +130,8 @@ No additional attributes are exported by this resource.
 
 ## Import
 
-KMIP Secret role can be imported using the `path`, e.g.
+KMIP Secret role can be imported using `<mount path>/scope/<scope name>/role/<role name>`, e.g.
 
 ```
-$ terraform import vault_kmip_secret_role.admin kmip
+$ terraform import vault_kmip_secret_role.admin kmip/scope/dev/role/admin
 ```

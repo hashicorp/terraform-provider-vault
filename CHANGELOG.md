@@ -8,6 +8,8 @@ IMPROVEMENTS:
 BUG FIXES:
 
 * `vault_namespace`: Fix `custom_metadata` keys not being removed from Vault when they were removed from the map or set to `null` (e.g. `{ env = null }`). Set `custom_metadata = {}` to remove all metadata. Omitting the `custom_metadata` argument, or setting the whole argument to `null`, leaves existing metadata unchanged. ([#3124](https://github.com/hashicorp/terraform-provider-vault/pull/3124))
+* `vault_kmip_secret_scope`: Fix `terraform import` by adding custom import state handler to correctly populate `path` and `scope` attributes. ([#2943](https://github.com/hashicorp/terraform-provider-vault/pull/2943))
+* `vault_kmip_secret_role`: Fix `terraform import` by adding custom import state handler to correctly populate `path`, `scope`, and `role` attributes. ([#2943](https://github.com/hashicorp/terraform-provider-vault/pull/2943))
 
 ## 5.14.0 (November 24, 2026)
 
