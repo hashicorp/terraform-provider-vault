@@ -489,6 +489,7 @@ func TestAccIdentityTPMGroup_memberTPMNames(t *testing.T) {
 		},
 	})
 }
+
 // TestAccIdentityTPMGroup_memberTPMNames_deletedMember verifies that when a member TPM
 // is deleted out-of-band in Vault, Read gracefully handles the missing TPM (skips it with
 // a warning) and refreshes state with only the remaining members.
