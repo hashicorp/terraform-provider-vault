@@ -623,10 +623,8 @@ EOT
 `, tpmOnePublicKey, tpmTwoPublicKey)
 }
 
-// testAccIdentityTPMGroupConfigWithTPMNames renders TPM resources with explicit names so
-// member_tpm_names can reference them by known string values rather than resource attribute
-// references. (member_tpm_names values must be static strings — Vault resolves them to IDs
-// server-side and does not echo them back, so we cannot use attribute references here.)
+// testAccIdentityTPMGroupConfigWithTPMNames renders TPM resources with explicit names and
+// a TPM group referencing those members via member_tpm_names.
 func testAccIdentityTPMGroupConfigWithTPMNames(config tpmGroupConfigFields) string {
 	tpmResources := fmt.Sprintf(`
 resource "vault_identity_tpm" "one" {
