@@ -71,7 +71,7 @@ The following arguments are supported:
 * `member_tpm_names` - (Optional) Set of TPM names that are members of this TPM group.
   Alternative to `member_tpm_ids`. Vault resolves names to IDs server-side. Cannot be
   used together with `member_tpm_ids`. Note: these values are not stored by Vault and
-  will not be present in state after import.
+  will not be present in state after import. Requires Vault Enterprise 2.2.3 or later.
 
 * `metadata` - (Optional) A map of additional metadata to associate with the TPM group.
 

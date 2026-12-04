@@ -386,7 +386,7 @@ func TestAccIdentityTPMGroup_memberTPMNames(t *testing.T) {
 	resource.ParallelTest(t, resource.TestCase{
 		PreCheck: func() {
 			acctestutil.TestEntPreCheck(t)
-			acctestutil.SkipIfAPIVersionLT(t, provider.VaultVersion220)
+			acctestutil.SkipIfAPIVersionLT(t, provider.VaultVersion223)
 		},
 		ProtoV5ProviderFactories: providertest.ProtoV5ProviderFactories,
 		Steps: []resource.TestStep{
@@ -485,6 +485,67 @@ func TestAccIdentityTPMGroup_memberTPMNames(t *testing.T) {
 						plancheck.ExpectEmptyPlan(),
 					},
 				},
+			},
+		},
+	})
+}
+// TestAccIdentityTPMGroup_memberTPMNames_deletedMember verifies that when a member TPM
+// is deleted out-of-band in Vault, Read gracefully handles the missing TPM (skips it with
+// a warning) and refreshes state with only the remaining members.
+func TestAccIdentityTPMGroup_memberTPMNames_deletedMember(t *testing.T) {
+	resourceName := "vault_identity_tpm_group.test"
+	groupName := acctest.RandomWithPrefix("tpm-group")
+	tpmOnePublicKey := testutil.GenerateRSAPublicKeyPEM(t, 2048)
+	tpmTwoPublicKey := testutil.GenerateRSAPublicKeyPEM(t, 2048)
+	tpmOneName := acctest.RandomWithPrefix("tpm-one")
+	tpmTwoName := acctest.RandomWithPrefix("tpm-two")
+
+	resource.ParallelTest(t, resource.TestCase{
+		PreCheck: func() {
+			acctestutil.TestEntPreCheck(t)
+			acctestutil.SkipIfAPIVersionLT(t, provider.VaultVersion223)
+		},
+		ProtoV5ProviderFactories: providertest.ProtoV5ProviderFactories,
+		Steps: []resource.TestStep{
+			{
+				// Step 1: Create group with two members referenced by name.
+				Config: testAccIdentityTPMGroupConfigWithTPMNames(tpmGroupConfigFields{
+					name:            groupName,
+					tpmOnePublicKey: tpmOnePublicKey,
+					tpmTwoPublicKey: tpmTwoPublicKey,
+					tpmOneName:      tpmOneName,
+					tpmTwoName:      tpmTwoName,
+					memberTPMNames:  fmt.Sprintf(`["%s", "%s"]`, tpmOneName, tpmTwoName),
+				}),
+				Check: resource.ComposeTestCheckFunc(
+					resource.TestCheckResourceAttr(resourceName, "member_tpm_names.#", "2"),
+					resource.TestCheckTypeSetElemAttr(resourceName, "member_tpm_names.*", tpmOneName),
+					resource.TestCheckTypeSetElemAttr(resourceName, "member_tpm_names.*", tpmTwoName),
+				),
+			},
+			{
+				// Step 2: Delete one member TPM out-of-band directly via the Vault API.
+				// A refresh will skip the deleted member gracefully and state will reflect
+				// only the remaining member.
+				PreConfig: func() {
+					client := acctestutil.TestProvider.Meta().(*provider.ProviderMeta).MustGetClient()
+					_, err := client.Logical().Delete(fmt.Sprintf("identity/tpm/name/%s", tpmTwoName))
+					if err != nil {
+						t.Fatalf("failed to delete TPM %q out-of-band: %s", tpmTwoName, err)
+					}
+				},
+				Config: testAccIdentityTPMGroupConfigWithTPMNames(tpmGroupConfigFields{
+					name:            groupName,
+					tpmOnePublicKey: tpmOnePublicKey,
+					tpmTwoPublicKey: tpmTwoPublicKey,
+					tpmOneName:      tpmOneName,
+					tpmTwoName:      tpmTwoName,
+					memberTPMNames:  fmt.Sprintf(`["%s"]`, tpmOneName),
+				}),
+				Check: resource.ComposeTestCheckFunc(
+					resource.TestCheckResourceAttr(resourceName, "member_tpm_names.#", "1"),
+					resource.TestCheckTypeSetElemAttr(resourceName, "member_tpm_names.*", tpmOneName),
+				),
 			},
 		},
 	})

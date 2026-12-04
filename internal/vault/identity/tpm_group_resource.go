@@ -97,7 +97,7 @@ func (r *IdentityTPMGroupResource) Schema(_ context.Context, _ resource.SchemaRe
 				},
 				Description: "Set of TPM names that are members of this TPM group. " +
 					"Alternative to member_tpm_ids; Vault resolves names to IDs server-side. " +
-					"Cannot be used together with member_tpm_ids.",
+					"Cannot be used together with member_tpm_ids. Requires Vault 2.2.3 or later.",
 			},
 		},
 	}
@@ -122,6 +122,10 @@ func (r *IdentityTPMGroupResource) Create(ctx context.Context, req resource.Crea
 			"Feature Not Supported",
 			fmt.Sprintf("TPM group requires Vault version %s or later.", provider.VaultVersion220),
 		)
+		return
+	}
+	resp.Diagnostics.Append(r.checkNamesSupported(&data)...)
+	if resp.Diagnostics.HasError() {
 		return
 	}
 
@@ -221,6 +225,11 @@ func (r *IdentityTPMGroupResource) Update(ctx context.Context, req resource.Upda
 		data.TPMGroupID = stateData.TPMGroupID
 	}
 
+	resp.Diagnostics.Append(r.checkNamesSupported(&data)...)
+	if resp.Diagnostics.HasError() {
+		return
+	}
+
 	vaultClient, err := client.GetClient(ctx, r.Meta(), data.Namespace.ValueString())
 	if err != nil {
 		resp.Diagnostics.AddError(errutil.ClientConfigureErr(err))
@@ -303,6 +312,22 @@ func (r *IdentityTPMGroupResource) path(data *IdentityTPMGroupModel) string {
 		return fmt.Sprintf("identity/tpmgroup/id/%s", data.TPMGroupID.ValueString())
 	}
 	return fmt.Sprintf("identity/tpmgroup/name/%s", data.Name.ValueString())
+}
+
+// checkNamesSupported returns an error diagnostic when member_tpm_names is
+// configured against a Vault version that does not support resolving identity names.
+func (r *IdentityTPMGroupResource) checkNamesSupported(data *IdentityTPMGroupModel) diag.Diagnostics {
+	var diags diag.Diagnostics
+
+	hasMemberTPMNames := !data.MemberTPMNames.IsNull() && !data.MemberTPMNames.IsUnknown()
+
+	if hasMemberTPMNames && !r.Meta().IsAPISupported(provider.VaultVersion223) {
+		diags.AddError(
+			"Feature Not Supported",
+			fmt.Sprintf("Specifying member TPM names (member_tpm_names) instead of IDs requires Vault version %s or later.", provider.VaultVersion223),
+		)
+	}
+	return diags
 }
 
 func (r *IdentityTPMGroupResource) resolveTPMNamesToIDs(ctx context.Context, vaultClient *api.Client, names []string) ([]string, diag.Diagnostics) {
@@ -392,11 +417,11 @@ func (r *IdentityTPMGroupResource) resolveTPMIDsToNames(ctx context.Context, vau
 			return nil, diags
 		}
 		if secret == nil || secret.Data == nil {
-			diags.AddError(
-				"TPM not found",
-				fmt.Sprintf("TPM with ID %q was not found in Vault.", id),
+			tflog.Warn(
+				ctx,
+				fmt.Sprintf("TPM with ID %q was not found in Vault; skipping member from state", id),
 			)
-			return nil, diags
+			continue
 		}
 		var tpmResp identityTPMAPIModel
 		if err := model.ToAPIModel(secret.Data, &tpmResp); err != nil {
