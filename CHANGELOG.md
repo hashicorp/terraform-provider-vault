@@ -4,6 +4,7 @@ IMPROVEMENTS:
 
 * `vault_tpm_auth_backend_role`: Add support for configuring roles using friendly identity names with `tpm_names` and `tpmgroup_names`. Requires Vault Enterprise 2.2.3 or later. ([#3123](https://github.com/hashicorp/terraform-provider-vault/pull/3123))
 * `vault_kmip_secret_role`: Add `deactivated_object_operations` parameter to allow specifying KMIP operations permitted on deactivated objects. Requires Vault 2.3 or later. ([#3113](https://github.com/hashicorp/terraform-provider-vault/pull/3113))
+* `vault_database_secret_backend_connection`: Add write-only `password_wo` and `password_wo_version` fields to the `elasticsearch` engine block, so the connection password can be configured without being persisted in Terraform state (parity with the connection-URL engines). ([#2961](https://github.com/hashicorp/terraform-provider-vault/pull/2961))
 
 BUG FIXES:
 
