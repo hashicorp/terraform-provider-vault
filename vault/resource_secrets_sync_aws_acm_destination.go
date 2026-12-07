@@ -6,7 +6,11 @@ package vault
 import (
 	"context"
 	"fmt"
+	"regexp"
+	"strings"
+	"unicode/utf8"
 
+	"github.com/aws/aws-sdk-go-v2/aws/arn"
 	"github.com/hashicorp/go-cty/cty"
 	"github.com/hashicorp/terraform-plugin-sdk/v2/diag"
 	"github.com/hashicorp/terraform-plugin-sdk/v2/helper/schema"
@@ -25,12 +29,27 @@ const (
 	// It is the only delivery mode AWS ACM supports.
 	awsAcmDeliveryModeFullBundle = "full_bundle"
 
-	// ACM allows 50 tags per certificate. Vault manages the "hashicorp:vault" and "name" tags.
-	awsAcmMaxCustomTags     = 48
+	// ACM allows 50 tags per certificate, including the tags Vault always applies.
+	awsAcmMaxTags           = 50
 	awsAcmMaxTagKeyLength   = 128
 	awsAcmMaxTagValueLength = 256
 )
 
+// awsAcmReservedTags are always applied by Vault. They count toward the tag limit unless the
+// user sets a custom tag with the same key.
+var awsAcmReservedTags = []string{"hashicorp:vault", "name"}
+
+// awsAcmTagCharacters mirrors the characters ACM, and Vault, accept in tag keys and values.
+var awsAcmTagCharacters = regexp.MustCompile(`^[\p{L}\p{Z}\p{N}_.:/=+\-@]*$`)
+
+var (
+	awsAcmAccountIDRegex = regexp.MustCompile(`^[0-9]{12}$`)
+	awsAcmRoleNameRegex  = regexp.MustCompile(`^[a-zA-Z0-9_+=,.@-]{1,64}$`)
+	awsAcmRolePathRegex  = regexp.MustCompile(`^[\x21-\x7e]+/$`)
+)
+
+// awsAcmSyncWriteFields excludes the write-only identity token fields, which are read from
+// the raw config instead.
 var awsAcmSyncWriteFields = []string{
 	fieldAccessKeyID,
 	fieldSecretAccessKey,
@@ -44,9 +63,7 @@ var awsAcmSyncWriteFields = []string{
 	consts.FieldAllowedIPv6Addresses,
 	consts.FieldAllowedPorts,
 	consts.FieldDisableStrictNetworking,
-	consts.FieldIdentityTokenAudience,
 	consts.FieldIdentityTokenTTL,
-	consts.FieldIdentityTokenKey,
 }
 
 // awsAcmSyncReadFields excludes credentials and identity token key/audience,
@@ -65,16 +82,10 @@ var awsAcmSyncReadFields = []string{
 	consts.FieldIdentityTokenTTL,
 }
 
-// awsAcmSyncClearableFields are removable fields. Vault keeps the stored value when a field
-// is omitted from an update, so the empty value must be sent explicitly to clear it.
-var awsAcmSyncClearableFields = map[string]bool{
-	consts.FieldRoleArn:                 true,
-	consts.FieldExternalID:              true,
-	consts.FieldCustomTags:              true,
-	consts.FieldAllowedIPv4Addresses:    true,
-	consts.FieldAllowedIPv6Addresses:    true,
-	consts.FieldAllowedPorts:            true,
-	consts.FieldDisableStrictNetworking: true,
+// awsAcmSyncWriteOnlyFields maps the Vault field to the write-only schema field holding its value.
+var awsAcmSyncWriteOnlyFields = map[string]string{
+	consts.FieldIdentityTokenAudience: consts.FieldIdentityTokenAudienceWO,
+	consts.FieldIdentityTokenKey:      consts.FieldIdentityTokenKeyWO,
 }
 
 func awsAcmSecretsSyncDestinationResource() *schema.Resource {
@@ -89,6 +100,7 @@ func awsAcmSecretsSyncDestinationResource() *schema.Resource {
 		ValidateRawResourceConfigFuncs: []schema.ValidateRawResourceConfigFunc{
 			validateAwsAcmWIFConfig,
 		},
+		CustomizeDiff: awsAcmRegionCustomizeDiff,
 
 		Schema: map[string]*schema.Schema{
 			consts.FieldName: {
@@ -107,6 +119,7 @@ func awsAcmSecretsSyncDestinationResource() *schema.Resource {
 				Optional:      true,
 				Description:   "Access key id to authenticate against AWS Certificate Manager.",
 				ConflictsWith: []string{consts.FieldIdentityTokenAudienceWO},
+				RequiredWith:  []string{fieldSecretAccessKey},
 			},
 			fieldSecretAccessKey: {
 				Type:          schema.TypeString,
@@ -114,19 +127,22 @@ func awsAcmSecretsSyncDestinationResource() *schema.Resource {
 				Sensitive:     true,
 				Description:   "Secret access key to authenticate against AWS Certificate Manager.",
 				ConflictsWith: []string{consts.FieldIdentityTokenAudienceWO},
+				RequiredWith:  []string{fieldAccessKeyID},
 			},
 			consts.FieldRegion: {
 				Type:     schema.TypeString,
 				Optional: true,
-				// Computed because Vault falls back to AWS_REGION and returns the effective region.
+				// Computed so that removing region from the config keeps the current value. Vault does
+				// not return the region it resolves when region is omitted. Changing a configured region
+				// forces a new resource, see awsAcmRegionCustomizeDiff.
 				Computed:    true,
-				ForceNew:    true,
 				Description: "Region where certificates are imported into AWS Certificate Manager.",
 			},
 			consts.FieldRoleArn: {
-				Type:        schema.TypeString,
-				Optional:    true,
-				Description: "Specifies a role to assume when connecting to AWS.",
+				Type:         schema.TypeString,
+				Optional:     true,
+				Description:  "Specifies a role to assume when connecting to AWS.",
+				ValidateFunc: validateAwsAcmRoleARN,
 			},
 			consts.FieldExternalID: {
 				Type:          schema.TypeString,
@@ -246,9 +262,8 @@ func awsAcmSecretsSyncDestinationCreateUpdate(ctx context.Context, d *schema.Res
 	name := d.Get(consts.FieldName).(string)
 	path := syncutil.SecretsSyncDestinationPath(name, awsAcmSyncType)
 
-	// Vault keeps the stored value of a field that is omitted from an update, and the
-	// shared sync helpers never send empty values, so the payload is built here to be able
-	// to clear removed fields.
+	// A write replaces the whole destination config in Vault: omitted fields are removed, so
+	// every configured value, including the write-only ones, must be sent on each write.
 	data := map[string]interface{}{}
 	for _, k := range awsAcmSyncWriteFields {
 		if v, ok := d.GetOk(k); ok {
@@ -257,16 +272,11 @@ func awsAcmSecretsSyncDestinationCreateUpdate(ctx context.Context, d *schema.Res
 			} else {
 				data[k] = v
 			}
-		} else if awsAcmSyncClearableFields[k] && !d.IsNewResource() && d.HasChange(k) {
-			data[k] = awsAcmClearedValue(d.Get(k))
 		}
-
-		// write-only values are only sent on create or when their version changes
-		switch k {
-		case consts.FieldIdentityTokenAudience:
-			awsAcmSetWriteOnly(d, data, k, consts.FieldIdentityTokenAudienceWO, consts.FieldIdentityTokenAudienceWOVersion)
-		case consts.FieldIdentityTokenKey:
-			awsAcmSetWriteOnly(d, data, k, consts.FieldIdentityTokenKeyWO, consts.FieldIdentityTokenKeyWOVersion)
+	}
+	for k, woField := range awsAcmSyncWriteOnlyFields {
+		if v, ok := awsAcmWriteOnlyValue(d, woField); ok {
+			data[k] = v
 		}
 	}
 
@@ -281,29 +291,29 @@ func awsAcmSecretsSyncDestinationCreateUpdate(ctx context.Context, d *schema.Res
 	return awsAcmSecretsSyncDestinationRead(ctx, d, meta)
 }
 
-func awsAcmSetWriteOnly(d *schema.ResourceData, data map[string]interface{}, key, woField, versionField string) {
-	if !d.IsNewResource() && !d.HasChange(versionField) {
-		return
-	}
+// awsAcmWriteOnlyValue returns the value of a write-only field from the raw config, which is
+// available on every apply even though the value is never stored in state.
+func awsAcmWriteOnlyValue(d *schema.ResourceData, woField string) (string, bool) {
 	v, diags := d.GetRawConfigAt(cty.GetAttrPath(woField))
 	if diags.HasError() || v.IsNull() || !v.IsKnown() {
-		return
+		return "", false
 	}
-	data[key] = v.AsString()
+	return v.AsString(), true
 }
 
-// awsAcmClearedValue returns the empty value of the same type as v.
-func awsAcmClearedValue(v interface{}) interface{} {
-	switch v.(type) {
-	case *schema.Set:
-		return []interface{}{}
-	case map[string]interface{}:
-		return map[string]interface{}{}
-	case bool:
-		return false
-	default:
-		return ""
+// awsAcmRegionCustomizeDiff forces a new resource when a configured region changes, because
+// Vault cannot change the region of a destination. Setting a region on a destination created
+// without one is applied in place: Vault does not return the region it resolved, and rejects
+// the write if the new region differs from it.
+func awsAcmRegionCustomizeDiff(_ context.Context, d *schema.ResourceDiff, _ interface{}) error {
+	if d.Id() == "" || !d.HasChange(consts.FieldRegion) {
+		return nil
 	}
+	o, n := d.GetChange(consts.FieldRegion)
+	if o.(string) == "" || n.(string) == "" {
+		return nil
+	}
+	return d.ForceNew(consts.FieldRegion)
 }
 
 func awsAcmSecretsSyncDestinationRead(ctx context.Context, d *schema.ResourceData, meta interface{}) diag.Diagnostics {
@@ -314,8 +324,8 @@ func awsAcmSecretsSyncDestinationDelete(ctx context.Context, d *schema.ResourceD
 	return syncutil.SyncDestinationDelete(ctx, d, meta, awsAcmSyncType)
 }
 
-// validateAwsAcmCertificateNameTemplate checks that the template parses. Vault only
-// validates this on create and reports render errors when a certificate is synced.
+// validateAwsAcmCertificateNameTemplate checks that the template parses, as Vault does on every
+// write. Render errors are only reported by Vault when a certificate is synced.
 func validateAwsAcmCertificateNameTemplate(i interface{}, k string) ([]string, []error) {
 	v, ok := i.(string)
 	if !ok {
@@ -327,7 +337,43 @@ func validateAwsAcmCertificateNameTemplate(i interface{}, k string) ([]string, [
 	return nil, nil
 }
 
-// validateAwsAcmCustomTags enforces the ACM tag limits at plan time.
+// validateAwsAcmRoleARN mirrors the IAM role ARN validation of the aws-acm syncer.
+func validateAwsAcmRoleARN(i interface{}, k string) ([]string, []error) {
+	v, ok := i.(string)
+	if !ok {
+		return nil, []error{fmt.Errorf("expected type of %q to be string", k)}
+	}
+	if v == "" || awsAcmValidRoleARN(v) {
+		return nil, nil
+	}
+	return nil, []error{fmt.Errorf("%q must be an IAM role ARN with an empty region, a 12-digit "+
+		"account ID and a role/<name> resource, got %q", k, v)}
+}
+
+func awsAcmValidRoleARN(value string) bool {
+	parsed, err := arn.Parse(value)
+	if err != nil || parsed.Service != "iam" || parsed.Region != "" || !awsAcmAccountIDRegex.MatchString(parsed.AccountID) {
+		return false
+	}
+	switch parsed.Partition {
+	case "aws", "aws-cn", "aws-us-gov", "aws-iso", "aws-iso-b", "aws-iso-e", "aws-iso-f", "aws-eusc":
+	default:
+		return false
+	}
+	resource, ok := strings.CutPrefix(parsed.Resource, "role/")
+	if !ok {
+		return false
+	}
+	if pathEnd := strings.LastIndex(resource, "/"); pathEnd >= 0 {
+		if pathEnd+2 > 512 || !awsAcmRolePathRegex.MatchString(resource[:pathEnd+1]) {
+			return false
+		}
+		resource = resource[pathEnd+1:]
+	}
+	return awsAcmRoleNameRegex.MatchString(resource)
+}
+
+// validateAwsAcmCustomTags enforces the ACM tag rules Vault applies, at plan time.
 func validateAwsAcmCustomTags(i interface{}, path cty.Path) diag.Diagnostics {
 	tags, ok := i.(map[string]interface{})
 	if !ok {
@@ -335,40 +381,56 @@ func validateAwsAcmCustomTags(i interface{}, path cty.Path) diag.Diagnostics {
 	}
 
 	var diags diag.Diagnostics
-	if len(tags) > awsAcmMaxCustomTags {
+	total := len(tags)
+	for _, reserved := range awsAcmReservedTags {
+		if _, ok := tags[reserved]; !ok {
+			total++
+		}
+	}
+	if total > awsAcmMaxTags {
 		diags = append(diags, diag.Diagnostic{
 			Severity: diag.Error,
 			Summary:  "too many custom tags",
-			Detail: fmt.Sprintf("at most %d custom tags are allowed, got %d: ACM allows 50 tags per "+
-				"certificate and Vault reserves 2", awsAcmMaxCustomTags, len(tags)),
+			Detail: fmt.Sprintf("ACM allows at most %d tags per certificate, including the %q tags "+
+				"that Vault applies, got %d", awsAcmMaxTags, awsAcmReservedTags, total),
 			AttributePath: path,
 		})
 	}
+
 	for key, val := range tags {
 		value, _ := val.(string)
-		if len(key) > awsAcmMaxTagKeyLength {
-			diags = append(diags, diag.Diagnostic{
-				Severity:      diag.Error,
-				Summary:       "custom tag key too long",
-				Detail:        fmt.Sprintf("tag key %q must be at most %d characters long", key, awsAcmMaxTagKeyLength),
-				AttributePath: append(path.Copy(), cty.IndexStep{Key: cty.StringVal(key)}),
-			})
+		var summary, detail string
+		switch {
+		case key == "":
+			summary, detail = "invalid custom tag key", "tag keys must not be empty"
+		case strings.HasPrefix(strings.ToLower(key), "aws:"):
+			summary, detail = "invalid custom tag key", fmt.Sprintf("tag key %q must not start with \"aws:\"", key)
+		case utf8.RuneCountInString(key) > awsAcmMaxTagKeyLength:
+			summary = "custom tag key too long"
+			detail = fmt.Sprintf("tag key %q must be at most %d characters long", key, awsAcmMaxTagKeyLength)
+		case utf8.RuneCountInString(value) > awsAcmMaxTagValueLength:
+			summary = "custom tag value too long"
+			detail = fmt.Sprintf("the value of tag %q must be at most %d characters long", key, awsAcmMaxTagValueLength)
+		case !awsAcmTagCharacters.MatchString(key) || !awsAcmTagCharacters.MatchString(value):
+			summary = "invalid custom tag characters"
+			detail = fmt.Sprintf("tag %q: keys and values may only contain letters, digits, spaces, "+
+				"and the characters _ . : / = + - @", key)
+		default:
+			continue
 		}
-		if len(value) > awsAcmMaxTagValueLength {
-			diags = append(diags, diag.Diagnostic{
-				Severity:      diag.Error,
-				Summary:       "custom tag value too long",
-				Detail:        fmt.Sprintf("the value of tag %q must be at most %d characters long", key, awsAcmMaxTagValueLength),
-				AttributePath: append(path.Copy(), cty.IndexStep{Key: cty.StringVal(key)}),
-			})
-		}
+		diags = append(diags, diag.Diagnostic{
+			Severity:      diag.Error,
+			Summary:       summary,
+			Detail:        detail,
+			AttributePath: append(path.Copy(), cty.IndexStep{Key: cty.StringVal(key)}),
+		})
 	}
 	return diags
 }
 
-// validateAwsAcmWIFConfig enforces constraints that Vault would otherwise only report on write,
-// or silently ignore: write-only values are only sent when their version counter changes, and
-// workload identity federation requires a role to assume.
+// validateAwsAcmWIFConfig enforces constraints that Vault would otherwise only report on write:
+// workload identity federation requires a role to assume, and a write-only value needs a version
+// counter, because Terraform only plans an update for a new value when its version changes.
 func validateAwsAcmWIFConfig(_ context.Context, req schema.ValidateResourceConfigFuncRequest, resp *schema.ValidateResourceConfigFuncResponse) {
 	cfg := req.RawConfig
 	if cfg.IsNull() || !cfg.IsKnown() {

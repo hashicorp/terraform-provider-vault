@@ -31,7 +31,7 @@ resource "vault_secrets_sync_aws_acm_destination" "acm" {
   access_key_id             = var.access_key_id
   secret_access_key         = var.secret_access_key
   region                    = "us-east-1"
-  role_arn                  = "role-arn"
+  role_arn                  = "arn:aws:iam::123456789012:role/vault-acm-sync"
   external_id               = "external-id"
   delivery_mode             = "full_bundle"
   certificate_name_template = "vault-{{ .MountAccessor }}-{{ .CommonName }}"
@@ -86,21 +86,24 @@ The following arguments are supported:
 
 * `access_key_id` - (Optional) Access key id to authenticate against AWS Certificate Manager.
   Can be omitted and directly provided to Vault using the `AWS_ACCESS_KEY_ID` environment
-  variable. Conflicts with `identity_token_audience_wo`.
+  variable. Requires `secret_access_key`. Conflicts with `identity_token_audience_wo`.
 
 * `secret_access_key` - (Optional) Secret access key to authenticate against AWS Certificate Manager.
   Can be omitted and directly provided to Vault using the `AWS_SECRET_ACCESS_KEY` environment
-  variable. Conflicts with `identity_token_audience_wo`. This value is stored in the Terraform state.
+  variable. Requires `access_key_id`. Conflicts with `identity_token_audience_wo`. This value is stored
+  in the Terraform state.
 
 * `region` - (Optional) Region where certificates are imported into AWS Certificate Manager.
   Can be omitted and directly provided to Vault using the `AWS_REGION` environment
-  variable, in which case the region Vault uses is exported in state. Changing this value forces a new
-  resource, because Vault does not allow the region of an existing destination to change.
+  variable. Vault does not return the region it uses in that case, so it is not exported in state.
+  Changing a configured region forces a new resource, because Vault does not allow the region of an
+  existing destination to change. Setting a region on a destination created without one is applied in
+  place, and Vault rejects it if it differs from the region the destination already uses.
 
-* `role_arn` - (Optional) Specifies a role to assume when connecting to AWS. When assuming a role,
-  Vault uses temporary STS credentials to authenticate. The value is mutable as long as the new role
-  targets the same AWS account ID. Required when using `identity_token_audience_wo`. Removing it from the
-  configuration clears it in Vault.
+* `role_arn` - (Optional) Specifies a role to assume when connecting to AWS. Must be an IAM role ARN, for
+  example `arn:aws:iam::123456789012:role/vault-acm-sync`. When assuming a role, Vault uses temporary STS
+  credentials to authenticate. The value is mutable as long as the new role targets the same AWS account ID.
+  Required when using `identity_token_audience_wo`. Removing it from the configuration clears it in Vault.
 
 * `external_id` - (Optional) Extra protection that must match the trust policy granting access to the
   AWS IAM role ARN. Ignored if the `role_arn` field is empty. Conflicts with `identity_token_audience_wo`.
@@ -110,13 +113,16 @@ The following arguments are supported:
   syntax, including `.MountAccessor` and `.CommonName`. Defaults to
   `vault/{{ .MountAccessor }}/{{ .CommonName }}`. The rendered value must only contain letters, digits,
   spaces, and the characters `_ . : / = + - @`, and be at most 256 characters long, so a wildcard common
-  name containing `*` does not produce a valid tag value. The provider checks that the template parses when
-  the configuration is planned; rendering errors are only reported when a certificate is synced.
+  name containing `*` does not produce a valid tag value. Vault and the provider only check that the template
+  parses; rendering errors are only reported when a certificate is synced. Removing it from the configuration
+  keeps the current template.
 
 * `custom_tags` - (Optional) Custom tags to set on the certificates imported into ACM. ACM allows at most
-  50 tags per certificate, including the `hashicorp:vault` and `name` tags that Vault manages, so at most
-  48 custom tags can be set. Tag keys must be at most 128 characters and values at most 256 characters.
-  These limits are validated when the configuration is planned. Removing all tags clears them in Vault.
+  50 tags per certificate, including the `hashicorp:vault` and `name` tags that Vault applies, so at most
+  48 custom tags can be set, or 49 if one of those two keys is set as a custom tag. Tag keys must be
+  1 to 128 characters long, must not start with `aws:`, and values must be at most 256 characters long.
+  Keys and values may only contain letters, digits, spaces, and the characters `_ . : / = + - @`.
+  These rules are validated when the configuration is planned. Removing all tags clears them in Vault.
 
 * `allowed_ipv4_addresses` - (Optional) Allowed IPv4 addresses for outbound connections from Vault to AWS ACM.
   Can also be set via an IP address range using CIDR notation. For example: `["192.168.1.0/24", "10.0.0.0/8"]`.
@@ -134,17 +140,18 @@ The following arguments are supported:
 ### Workload Identity Federation
 
 * `identity_token_audience_wo` - (Optional) The audience claim value for identity tokens. This is a write-only
-  field and will not be read back from Vault. Requires `role_arn` and `identity_token_audience_wo_version`.
+  field and will not be read back from Vault. It is sent to Vault on every apply, because Vault replaces the
+  whole destination configuration on each write. Requires `role_arn` and `identity_token_audience_wo_version`.
 
 * `identity_token_audience_wo_version` - (Optional) This is used along with `identity_token_audience_wo` to track
   updates as `identity_token_audience_wo` is a write-only field. Increment this field to update `identity_token_audience_wo`.
   Required with `identity_token_audience_wo`, and the other way around.
 
 * `identity_token_ttl` - (Optional/Computed) The TTL of generated identity tokens in seconds. Must be at least 1.
-  Vault sets a default of 3600 seconds when not provided.
+  When not set, Vault uses its default TTL and does not return a value.
 
 * `identity_token_key_wo` - (Optional) The key to use for signing identity tokens. This is a write-only field
-  and will not be read back from Vault. Requires `identity_token_key_wo_version`.
+  and will not be read back from Vault. It is sent to Vault on every apply. Requires `identity_token_key_wo_version`.
 
 * `identity_token_key_wo_version` - (Optional) This is used along with `identity_token_key_wo` to track
   updates as `identity_token_key_wo` is a write-only field. Increment this field to update `identity_token_key_wo`.

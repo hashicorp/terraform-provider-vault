@@ -26,6 +26,7 @@ import (
 	"github.com/hashicorp/terraform-provider-vault/acctestutil"
 	"github.com/hashicorp/terraform-provider-vault/internal/consts"
 	"github.com/hashicorp/terraform-provider-vault/internal/provider"
+	syncutil "github.com/hashicorp/terraform-provider-vault/internal/sync"
 	"github.com/hashicorp/terraform-provider-vault/testutil"
 )
 
@@ -88,13 +89,12 @@ func TestAWSACMSecretsSyncDestination_schema(t *testing.T) {
 		}
 	}
 
-	for _, field := range []string{consts.FieldName, consts.FieldRegion} {
-		if !r.Schema[field].ForceNew {
-			t.Errorf("field %q must be ForceNew", field)
-		}
+	if !r.Schema[consts.FieldName].ForceNew {
+		t.Errorf("field %q must be ForceNew", consts.FieldName)
 	}
 
-	// Vault falls back to AWS_REGION when region is omitted, so it must not plan a replacement.
+	// Vault does not return the region it resolves when region is omitted, so removing it from
+	// the config must keep the current value. Region changes are handled by CustomizeDiff.
 	if region := r.Schema[consts.FieldRegion]; !region.Computed || !region.Optional {
 		t.Errorf("field %q must be optional and computed", consts.FieldRegion)
 	}
@@ -170,8 +170,8 @@ func TestAWSACMSecretsSyncDestination(t *testing.T) {
 				),
 			},
 			{
-				// Vault keeps stored values unless they are explicitly cleared, so removing the
-				// networking settings must be sent to Vault as empty values.
+				// Vault replaces the whole config on write, so removed networking settings must be
+				// cleared in Vault and in state.
 				Config: testAWSACMSecretsSyncDestinationConfig_networkingRemoved(creds, region, destName),
 				Check: resource.ComposeTestCheckFunc(
 					resource.TestCheckResourceAttr(resourceName, "allowed_ipv4_addresses.#", "0"),
@@ -293,6 +293,16 @@ func TestAWSACMSecretsSyncDestinationWIF(t *testing.T) {
 					resource.TestCheckResourceAttr(resourceName, consts.FieldIdentityTokenTTL, "60"),
 					resource.TestCheckResourceAttr(resourceName, consts.FieldIdentityTokenAudienceWOVersion, "2"),
 					resource.TestCheckNoResourceAttr(resourceName, consts.FieldIdentityTokenAudienceWO),
+					testAWSACMSecretsSyncDestinationUsesWIF(resourceName),
+				),
+			},
+			{
+				// The audience version does not change, so this update must still send the
+				// write-only audience: Vault replaces the whole config on write.
+				Config: testAWSACMSecretsSyncDestinationWIFConfig(destName, region, audience, roleArn, 90, 2),
+				Check: resource.ComposeTestCheckFunc(
+					resource.TestCheckResourceAttr(resourceName, consts.FieldIdentityTokenTTL, "90"),
+					testAWSACMSecretsSyncDestinationUsesWIF(resourceName),
 				),
 			},
 			testutil.GetImportTestStep(resourceName, false, nil,
@@ -309,6 +319,7 @@ resource "vault_secrets_sync_aws_acm_destination" "conflict" {
   region                     = "%s"
   delivery_mode              = "full_bundle"
   access_key_id              = "AKIAEXAMPLE"
+  secret_access_key          = "secret"
   identity_token_audience_wo = "%s"
   identity_token_audience_wo_version = 1
 }`, destName, region, audience),
@@ -399,7 +410,7 @@ func testAWSACMSecretsSyncDestinationDestroyed(s *terraformtesting.State) error 
 		if err != nil {
 			return err
 		}
-		secret, err := client.Logical().Read(syncutilDestinationPath(rs.Primary.ID))
+		secret, err := client.Logical().Read(syncutil.SecretsSyncDestinationPath(rs.Primary.ID, awsAcmSyncType))
 		if err != nil {
 			return fmt.Errorf("error checking for aws-acm destination %q: %w", rs.Primary.ID, err)
 		}
@@ -410,8 +421,27 @@ func testAWSACMSecretsSyncDestinationDestroyed(s *terraformtesting.State) error 
 	return nil
 }
 
-func syncutilDestinationPath(name string) string {
-	return "sys/sync/destinations/" + awsAcmSyncType + "/" + name
+// testAWSACMSecretsSyncDestinationUsesWIF checks that Vault still authenticates the destination
+// with workload identity federation.
+func testAWSACMSecretsSyncDestinationUsesWIF(resourceName string) resource.TestCheckFunc {
+	return func(s *terraformtesting.State) error {
+		rs, ok := s.RootModule().Resources[resourceName]
+		if !ok {
+			return fmt.Errorf("resource %q not found in state", resourceName)
+		}
+		client, err := provider.GetClient(rs.Primary, testProvider.Meta())
+		if err != nil {
+			return err
+		}
+		secret, err := client.Logical().Read(syncutil.SecretsSyncDestinationPath(rs.Primary.ID, awsAcmSyncType))
+		if err != nil {
+			return err
+		}
+		if secret == nil || secret.Data["uses_wif"] != true {
+			return fmt.Errorf("aws-acm destination %q no longer uses workload identity federation", rs.Primary.ID)
+		}
+		return nil
+	}
 }
 
 // The tests below do not need Vault or AWS.
@@ -502,43 +532,10 @@ func newAWSACMMockVault(t *testing.T) (string, func() []awsACMRecordedRequest) {
 	}
 }
 
-func TestAWSACMSecretsSyncDestination_updateClearsRemovedFields(t *testing.T) {
-	addr, recorded := newAWSACMMockVault(t)
-	meta := newAWSACMTestMeta(t, addr, "2.3.0+ent")
-
-	r := UpdateSchemaResource(awsAcmSecretsSyncDestinationResource())
-
-	state := &terraform.InstanceState{
-		ID: "acm-dest",
-		Attributes: map[string]string{
-			"id":                        "acm-dest",
-			"name":                      "acm-dest",
-			"delivery_mode":             "full_bundle",
-			"region":                    "us-east-1",
-			"role_arn":                  "arn:aws:iam::123456789012:role/test",
-			"external_id":               "ext",
-			"custom_tags.%":             "1",
-			"custom_tags.foo":           "bar",
-			"disable_strict_networking": "true",
-			"certificate_name_template": "vault/{{ .MountAccessor }}/{{ .CommonName }}",
-			"identity_token_ttl":        "3600",
-			"allowed_ipv6_addresses.#":  "0",
-		},
-	}
-	ipv4Hash := schema.HashSchema(&schema.Schema{Type: schema.TypeString})("10.0.0.0/8")
-	portHash := schema.HashSchema(&schema.Schema{Type: schema.TypeInt})(443)
-	state.Attributes["allowed_ipv4_addresses.#"] = "1"
-	state.Attributes[fmt.Sprintf("allowed_ipv4_addresses.%d", ipv4Hash)] = "10.0.0.0/8"
-	state.Attributes["allowed_ports.#"] = "1"
-	state.Attributes[fmt.Sprintf("allowed_ports.%d", portHash)] = "443"
-
-	// the config only keeps the required fields, everything else was removed
-	config := terraform.NewResourceConfigRaw(map[string]interface{}{
-		"name":          "acm-dest",
-		"delivery_mode": "full_bundle",
-	})
-
-	diff, err := r.Diff(context.Background(), state, config, meta)
+// awsACMPlanUpdate plans an update from state to config, like Terraform does on apply.
+func awsACMPlanUpdate(t *testing.T, r *schema.Resource, meta interface{}, state *terraform.InstanceState, config map[string]interface{}) (*terraform.InstanceDiff, *schema.ResourceData) {
+	t.Helper()
+	diff, err := r.Diff(context.Background(), state, terraform.NewResourceConfigRaw(config), meta)
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -549,6 +546,45 @@ func TestAWSACMSecretsSyncDestination_updateClearsRemovedFields(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
+	return diff, d
+}
+
+// Vault replaces the whole destination config on write, so the write-only values must be sent on
+// every update, not only when their version changes. Otherwise Vault drops them and the destination
+// silently stops using workload identity federation.
+func TestAWSACMSecretsSyncDestination_updateResendsWriteOnlyValues(t *testing.T) {
+	addr, recorded := newAWSACMMockVault(t)
+	meta := newAWSACMTestMeta(t, addr, "2.3.0+ent")
+	r := awsAcmSecretsSyncDestinationResource()
+
+	state := &terraform.InstanceState{
+		ID: "acm-dest",
+		Attributes: map[string]string{
+			"id":                                 "acm-dest",
+			"name":                               "acm-dest",
+			"delivery_mode":                      "full_bundle",
+			"region":                             "us-east-1",
+			"role_arn":                           "arn:aws:iam::123456789012:role/test",
+			"identity_token_audience_wo_version": "1",
+			"identity_token_key_wo_version":      "1",
+			"custom_tags.%":                      "0",
+		},
+	}
+	// only custom_tags changes, the write-only versions stay the same
+	config := map[string]interface{}{
+		"name":                               "acm-dest",
+		"delivery_mode":                      "full_bundle",
+		"region":                             "us-east-1",
+		"role_arn":                           "arn:aws:iam::123456789012:role/test",
+		"identity_token_audience_wo_version": 1,
+		"identity_token_key_wo_version":      1,
+		"custom_tags":                        map[string]interface{}{"foo": "bar"},
+	}
+	diff, d := awsACMPlanUpdate(t, r, meta, state, config)
+	diff.RawConfig = awsACMConfigValue(t, map[string]cty.Value{
+		consts.FieldIdentityTokenAudienceWO: cty.StringVal("aud"),
+		consts.FieldIdentityTokenKeyWO:      cty.StringVal("key"),
+	})
 
 	if diags := r.UpdateContext(context.Background(), d, meta); diags.HasError() {
 		t.Fatalf("unexpected error: %v", diags)
@@ -564,29 +600,47 @@ func TestAWSACMSecretsSyncDestination_updateClearsRemovedFields(t *testing.T) {
 	if write == nil {
 		t.Fatal("no write request was sent to Vault")
 	}
-
-	tags, ok := write.body[consts.FieldCustomTags].(map[string]interface{})
-	if !ok || len(tags) != 0 {
-		t.Errorf("custom_tags: expected an empty map to be sent, got %#v", write.body[consts.FieldCustomTags])
-	}
-	for _, f := range []string{consts.FieldAllowedIPv4Addresses, consts.FieldAllowedPorts} {
-		l, ok := write.body[f].([]interface{})
-		if !ok || len(l) != 0 {
-			t.Errorf("%s: expected an empty list to be sent, got %#v", f, write.body[f])
-		}
-	}
-	if v, ok := write.body[consts.FieldDisableStrictNetworking]; !ok || v != false {
-		t.Errorf("disable_strict_networking: expected false to be sent, got %#v", v)
-	}
-	for _, f := range []string{consts.FieldRoleArn, consts.FieldExternalID} {
-		if v, ok := write.body[f]; !ok || v != "" {
-			t.Errorf("%s: expected an empty string to be sent, got %#v", f, v)
+	for field, want := range map[string]string{
+		consts.FieldIdentityTokenAudience: "aud",
+		consts.FieldIdentityTokenKey:      "key",
+		consts.FieldRoleArn:               "arn:aws:iam::123456789012:role/test",
+	} {
+		if got := write.body[field]; got != want {
+			t.Errorf("%s: expected %q to be sent, got %#v", field, want, got)
 		}
 	}
 	for _, f := range []string{consts.FieldGranularity, consts.FieldSecretNameTemplate} {
 		if _, ok := write.body[f]; ok {
 			t.Errorf("%s must not be sent to aws-acm destinations", f)
 		}
+	}
+}
+
+func TestAWSACMSecretsSyncDestination_regionDiff(t *testing.T) {
+	addr, _ := newAWSACMMockVault(t)
+	meta := newAWSACMTestMeta(t, addr, "2.3.0+ent")
+	r := awsAcmSecretsSyncDestinationResource()
+
+	tests := map[string]struct {
+		stateRegion  string
+		configRegion string
+		wantNew      bool
+	}{
+		"region set on a destination created without one": {"", "us-east-1", false},
+		"configured region changed":                       {"us-east-1", "us-west-2", true},
+	}
+	for name, tt := range tests {
+		t.Run(name, func(t *testing.T) {
+			state := &terraform.InstanceState{ID: "acm-dest", Attributes: map[string]string{
+				"id": "acm-dest", "name": "acm-dest", "delivery_mode": "full_bundle", "region": tt.stateRegion,
+			}}
+			diff, _ := awsACMPlanUpdate(t, r, meta, state, map[string]interface{}{
+				"name": "acm-dest", "delivery_mode": "full_bundle", "region": tt.configRegion,
+			})
+			if got := diff.RequiresNew(); got != tt.wantNew {
+				t.Errorf("expected RequiresNew=%t, got %t", tt.wantNew, got)
+			}
+		})
 	}
 }
 
@@ -702,14 +756,21 @@ func TestAWSACMSecretsSyncDestination_validateConfig(t *testing.T) {
 
 	long := strings.Repeat("a", awsAcmMaxTagKeyLength+1)
 	longValue := strings.Repeat("a", awsAcmMaxTagValueLength+1)
-	tooMany := map[string]interface{}{}
-	for i := 0; i <= awsAcmMaxCustomTags; i++ {
-		tooMany[fmt.Sprintf("k%d", i)] = "v"
+	// multi-byte characters count once toward the limit, as in Vault and ACM
+	maxMultiByteValue := strings.Repeat("é", awsAcmMaxTagValueLength)
+	tags := func(n int, extra ...string) map[string]interface{} {
+		m := map[string]interface{}{}
+		for i := 0; i < n; i++ {
+			m[fmt.Sprintf("k%d", i)] = "v"
+		}
+		for _, k := range extra {
+			m[k] = "v"
+		}
+		return m
 	}
-	maxTags := map[string]interface{}{}
-	for i := 0; i < awsAcmMaxCustomTags; i++ {
-		maxTags[fmt.Sprintf("k%d", i)] = "v"
-	}
+	// Vault always applies the "hashicorp:vault" and "name" tags, leaving 48 for custom tags
+	// unless the config sets one of them.
+	maxCustomTags := awsAcmMaxTags - len(awsAcmReservedTags)
 
 	base := func(extra map[string]interface{}) map[string]interface{} {
 		m := map[string]interface{}{"name": "acm-dest", "delivery_mode": "full_bundle"}
@@ -723,17 +784,33 @@ func TestAWSACMSecretsSyncDestination_validateConfig(t *testing.T) {
 		raw     map[string]interface{}
 		wantErr string
 	}{
-		"minimal":                 {raw: base(nil)},
-		"max custom tags":         {raw: base(map[string]interface{}{"custom_tags": maxTags})},
-		"too many custom tags":    {raw: base(map[string]interface{}{"custom_tags": tooMany}), wantErr: "too many custom tags"},
-		"custom tag key length":   {raw: base(map[string]interface{}{"custom_tags": map[string]interface{}{long: "v"}}), wantErr: "key too long"},
-		"custom tag value length": {raw: base(map[string]interface{}{"custom_tags": map[string]interface{}{"k": longValue}}), wantErr: "value too long"},
-		"valid template":          {raw: base(map[string]interface{}{"certificate_name_template": "vault-{{ .MountAccessor }}-{{ .CommonName }}"})},
-		"invalid template":        {raw: base(map[string]interface{}{"certificate_name_template": "{{ .CommonName "}), wantErr: "not a valid template"},
-		"zero identity ttl":       {raw: base(map[string]interface{}{"identity_token_ttl": 0}), wantErr: "expected identity_token_ttl to be at least"},
-		"missing delivery mode":   {raw: map[string]interface{}{"name": "acm-dest"}, wantErr: "delivery_mode"},
+		"minimal":                     {raw: base(nil)},
+		"max custom tags":             {raw: base(map[string]interface{}{"custom_tags": tags(maxCustomTags)})},
+		"too many custom tags":        {raw: base(map[string]interface{}{"custom_tags": tags(maxCustomTags + 1)}), wantErr: "too many custom tags"},
+		"max tags with reserved name": {raw: base(map[string]interface{}{"custom_tags": tags(maxCustomTags, "name")})},
+		"custom tag key length":       {raw: base(map[string]interface{}{"custom_tags": map[string]interface{}{long: "v"}}), wantErr: "key too long"},
+		"custom tag value length":     {raw: base(map[string]interface{}{"custom_tags": map[string]interface{}{"k": longValue}}), wantErr: "value too long"},
+		"multi-byte tag value":        {raw: base(map[string]interface{}{"custom_tags": map[string]interface{}{"k": maxMultiByteValue}})},
+		"aws: tag key prefix":         {raw: base(map[string]interface{}{"custom_tags": map[string]interface{}{"AWS:team": "v"}}), wantErr: `must not start with "aws:"`},
+		"empty tag key":               {raw: base(map[string]interface{}{"custom_tags": map[string]interface{}{"": "v"}}), wantErr: "must not be empty"},
+		"invalid tag characters":      {raw: base(map[string]interface{}{"custom_tags": map[string]interface{}{"k": "*.example.com"}}), wantErr: "invalid custom tag characters"},
+		"valid template":              {raw: base(map[string]interface{}{"certificate_name_template": "vault-{{ .MountAccessor }}-{{ .CommonName }}"})},
+		"invalid template":            {raw: base(map[string]interface{}{"certificate_name_template": "{{ .CommonName "}), wantErr: "not a valid template"},
+		"zero identity ttl":           {raw: base(map[string]interface{}{"identity_token_ttl": 0}), wantErr: "expected identity_token_ttl to be at least"},
+		"missing delivery mode":       {raw: map[string]interface{}{"name": "acm-dest"}, wantErr: "delivery_mode"},
+		"valid role arn":              {raw: base(map[string]interface{}{"role_arn": "arn:aws:iam::123456789012:role/path/my-role"})},
+		"invalid role arn":            {raw: base(map[string]interface{}{"role_arn": "arn:aws:iam::123456789012:user/me"}), wantErr: "must be an IAM role ARN"},
+		"access key without secret": {
+			raw:     base(map[string]interface{}{"access_key_id": "AKIA"}),
+			wantErr: "all of",
+		},
+		"secret without access key": {
+			raw:     base(map[string]interface{}{"secret_access_key": "secret"}),
+			wantErr: "all of",
+		},
 		"access key with audience": {
-			raw:     base(map[string]interface{}{"access_key_id": "AKIA", "identity_token_audience_wo": "aud", "identity_token_audience_wo_version": 1}),
+			raw: base(map[string]interface{}{"access_key_id": "AKIA", "secret_access_key": "secret",
+				"identity_token_audience_wo": "aud", "identity_token_audience_wo_version": 1}),
 			wantErr: "conflicts with",
 		},
 		"external id with audience": {
