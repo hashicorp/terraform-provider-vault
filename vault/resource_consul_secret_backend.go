@@ -279,6 +279,14 @@ func consulSecretBackendRead(ctx context.Context, d *schema.ResourceData, meta i
 	if err := readMount(ctx, d, meta, true, false); err != nil {
 		return diag.FromErr(err)
 	}
+	if d.Id() == "" {
+		return nil
+	}
+	if secret == nil {
+		log.Printf("[WARN] No Consul config found at %q, removing from state", configPath)
+		d.SetId("")
+		return nil
+	}
 
 	if err := d.Set("address", secret.Data["address"].(string)); err != nil {
 		return diag.FromErr(err)
