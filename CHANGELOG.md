@@ -7,6 +7,7 @@ IMPROVEMENTS:
 
 BUG FIXES:
 
+* `vault_generic_secret`: Surface HTTP 403 responses from Vault as errors during read instead of treating them as "secret not found" and removing the resource from state, which produced phantom "will be created" plan entries (e.g. when the token expires mid-refresh) ([#638](https://github.com/hashicorp/terraform-provider-vault/issues/638))
 * `vault_namespace`: Fix `custom_metadata` keys not being removed from Vault when they were removed from the map or set to `null` (e.g. `{ env = null }`). Set `custom_metadata = {}` to remove all metadata. Omitting the `custom_metadata` argument, or setting the whole argument to `null`, leaves existing metadata unchanged. ([#3124](https://github.com/hashicorp/terraform-provider-vault/pull/3124))
 
 ## 5.14.0 (November 24, 2026)

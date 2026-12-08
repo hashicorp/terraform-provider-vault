@@ -60,7 +60,7 @@ func kvReadRequest(client *api.Client, path string, params map[string]string) (*
 	if resp != nil {
 		defer resp.Body.Close()
 	}
-	if resp != nil && (resp.StatusCode == 403 || resp.StatusCode == 404) {
+	if resp != nil && resp.StatusCode == 404 {
 		secret, parseErr := api.ParseSecret(resp.Body)
 		switch parseErr {
 		case nil:
