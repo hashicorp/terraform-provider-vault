@@ -35,9 +35,10 @@ const (
 	awsAcmMaxTagValueLength = 256
 )
 
-// awsAcmReservedTags are always applied by Vault. They count toward the tag limit unless the
-// user sets a custom tag with the same key.
-var awsAcmReservedTags = []string{"hashicorp:vault", "name"}
+// awsAcmReservedTags are always applied by Vault when it issues a certificate: "hashicorp:vault"
+// and "name" on every import, and "association_id" and "serial_number" for PKI associations.
+// They count toward the tag limit unless the user sets a custom tag with the same key.
+var awsAcmReservedTags = []string{"hashicorp:vault", "name", "association_id", "serial_number"}
 
 // awsAcmTagCharacters mirrors the characters ACM, and Vault, accept in tag keys and values.
 var awsAcmTagCharacters = regexp.MustCompile(`^[\p{L}\p{Z}\p{N}_.:/=+\-@]*$`)

@@ -22,6 +22,7 @@ import (
 	"github.com/hashicorp/terraform-plugin-testing/helper/acctest"
 	"github.com/hashicorp/terraform-plugin-testing/helper/resource"
 	terraformtesting "github.com/hashicorp/terraform-plugin-testing/terraform"
+	"github.com/hashicorp/vault/api"
 
 	"github.com/hashicorp/terraform-provider-vault/acctestutil"
 	"github.com/hashicorp/terraform-provider-vault/internal/consts"
@@ -184,6 +185,89 @@ func TestAWSACMSecretsSyncDestination(t *testing.T) {
 				fieldSecretAccessKey,
 				consts.FieldDisableStrictNetworking, // Vault API doesn't return false when not set
 			),
+		},
+	})
+}
+
+// TestAWSACMSecretsSyncDestination_destroyWithPKIAssociation verifies that Vault refuses a plain
+// destroy of a destination that still has a PKI association, as documented for the resource, and
+// that the destination can be removed once the association is dropped with force_delete.
+func TestAWSACMSecretsSyncDestination_destroyWithPKIAssociation(t *testing.T) {
+	destName := acctest.RandomWithPrefix("tf-sync-dest-aws-acm-assoc")
+	pkiMount := acctest.RandomWithPrefix("tf-acm-pki")
+	roleName := "tf-acm-role"
+	resourceName := "vault_secrets_sync_aws_acm_destination.test"
+	creds := getTestAWSACMCreds(t)
+	region := testutil.GetTestAWSRegion(t)
+	destPath := syncutil.SecretsSyncDestinationPath(destName, awsAcmSyncType)
+
+	// The association needs a PKI role to issue from.
+	createAssociation := func() {
+		client := testProvider.Meta().(*provider.ProviderMeta).MustGetClient()
+		if err := client.Sys().Mount(pkiMount, &api.MountInput{Type: "pki"}); err != nil {
+			t.Fatalf("error mounting pki: %s", err)
+		}
+		t.Cleanup(func() { _ = client.Sys().Unmount(pkiMount) })
+
+		if _, err := client.Logical().Write(pkiMount+"/root/generate/internal", map[string]interface{}{
+			"common_name": "root.example.com",
+			"ttl":         "8760h",
+		}); err != nil {
+			t.Fatalf("error generating pki root: %s", err)
+		}
+		if _, err := client.Logical().Write(pkiMount+"/roles/"+roleName, map[string]interface{}{
+			"allow_any_name": true,
+			"key_type":       "rsa",
+			"key_bits":       2048,
+			"ttl":            "720h",
+			"max_ttl":        "720h",
+		}); err != nil {
+			t.Fatalf("error creating pki role: %s", err)
+		}
+		if _, err := client.Logical().Write(destPath+"/associations/pki/issue", map[string]interface{}{
+			"mount":       pkiMount,
+			"role":        roleName,
+			"common_name": "tf-acc-test.example.com",
+		}); err != nil {
+			t.Fatalf("error creating pki association: %s", err)
+		}
+	}
+
+	// force_delete drops the association records, which lets the destination be deleted. The
+	// certificate that was imported into ACM stays there and is not managed by Vault anymore.
+	forceDeleteDestination := func() {
+		client := testProvider.Meta().(*provider.ProviderMeta).MustGetClient()
+		if _, err := client.Logical().DeleteWithData(destPath, map[string][]string{"force_delete": {"true"}}); err != nil {
+			t.Fatalf("error force deleting destination: %s", err)
+		}
+	}
+
+	config := testAWSACMSecretsSyncDestinationConfig_initial(creds, region, destName)
+
+	resource.Test(t, resource.TestCase{
+		ProtoV5ProviderFactories: testAccProtoV5ProviderFactories(context.Background(), t),
+		CheckDestroy:             testAWSACMSecretsSyncDestinationDestroyed,
+		PreCheck: func() {
+			acctestutil.TestEntPreCheck(t)
+			SkipIfAPIVersionLT(t, testProvider.Meta(), provider.VaultVersion230)
+		},
+		Steps: []resource.TestStep{
+			{
+				Config: config,
+				Check:  resource.TestCheckResourceAttr(resourceName, consts.FieldName, destName),
+			},
+			{
+				PreConfig:   createAssociation,
+				Config:      config,
+				Destroy:     true,
+				ExpectError: regexp.MustCompile(`PKI association`),
+			},
+			{
+				// Vault deletes the destination, so the destroy has nothing left to remove.
+				PreConfig: forceDeleteDestination,
+				Config:    config,
+				Destroy:   true,
+			},
 		},
 	})
 }
@@ -768,8 +852,8 @@ func TestAWSACMSecretsSyncDestination_validateConfig(t *testing.T) {
 		}
 		return m
 	}
-	// Vault always applies the "hashicorp:vault" and "name" tags, leaving 48 for custom tags
-	// unless the config sets one of them.
+	// Vault applies the "hashicorp:vault", "name", "association_id" and "serial_number" tags when
+	// it issues a certificate, leaving 46 for custom tags unless the config sets one of them.
 	maxCustomTags := awsAcmMaxTags - len(awsAcmReservedTags)
 
 	base := func(extra map[string]interface{}) map[string]interface{} {
@@ -784,22 +868,25 @@ func TestAWSACMSecretsSyncDestination_validateConfig(t *testing.T) {
 		raw     map[string]interface{}
 		wantErr string
 	}{
-		"minimal":                     {raw: base(nil)},
-		"max custom tags":             {raw: base(map[string]interface{}{"custom_tags": tags(maxCustomTags)})},
-		"too many custom tags":        {raw: base(map[string]interface{}{"custom_tags": tags(maxCustomTags + 1)}), wantErr: "too many custom tags"},
-		"max tags with reserved name": {raw: base(map[string]interface{}{"custom_tags": tags(maxCustomTags, "name")})},
-		"custom tag key length":       {raw: base(map[string]interface{}{"custom_tags": map[string]interface{}{long: "v"}}), wantErr: "key too long"},
-		"custom tag value length":     {raw: base(map[string]interface{}{"custom_tags": map[string]interface{}{"k": longValue}}), wantErr: "value too long"},
-		"multi-byte tag value":        {raw: base(map[string]interface{}{"custom_tags": map[string]interface{}{"k": maxMultiByteValue}})},
-		"aws: tag key prefix":         {raw: base(map[string]interface{}{"custom_tags": map[string]interface{}{"AWS:team": "v"}}), wantErr: `must not start with "aws:"`},
-		"empty tag key":               {raw: base(map[string]interface{}{"custom_tags": map[string]interface{}{"": "v"}}), wantErr: "must not be empty"},
-		"invalid tag characters":      {raw: base(map[string]interface{}{"custom_tags": map[string]interface{}{"k": "*.example.com"}}), wantErr: "invalid custom tag characters"},
-		"valid template":              {raw: base(map[string]interface{}{"certificate_name_template": "vault-{{ .MountAccessor }}-{{ .CommonName }}"})},
-		"invalid template":            {raw: base(map[string]interface{}{"certificate_name_template": "{{ .CommonName "}), wantErr: "not a valid template"},
-		"zero identity ttl":           {raw: base(map[string]interface{}{"identity_token_ttl": 0}), wantErr: "expected identity_token_ttl to be at least"},
-		"missing delivery mode":       {raw: map[string]interface{}{"name": "acm-dest"}, wantErr: "delivery_mode"},
-		"valid role arn":              {raw: base(map[string]interface{}{"role_arn": "arn:aws:iam::123456789012:role/path/my-role"})},
-		"invalid role arn":            {raw: base(map[string]interface{}{"role_arn": "arn:aws:iam::123456789012:user/me"}), wantErr: "must be an IAM role ARN"},
+		"minimal":                               {raw: base(nil)},
+		"max custom tags":                       {raw: base(map[string]interface{}{"custom_tags": tags(maxCustomTags)})},
+		"too many custom tags":                  {raw: base(map[string]interface{}{"custom_tags": tags(maxCustomTags + 1)}), wantErr: "too many custom tags"},
+		"max tags with reserved name":           {raw: base(map[string]interface{}{"custom_tags": tags(maxCustomTags, "name")})},
+		"max tags with reserved association_id": {raw: base(map[string]interface{}{"custom_tags": tags(maxCustomTags, "association_id")})},
+		"46 custom tags":                        {raw: base(map[string]interface{}{"custom_tags": tags(46)})},
+		"47 custom tags":                        {raw: base(map[string]interface{}{"custom_tags": tags(47)}), wantErr: "too many custom tags"},
+		"custom tag key length":                 {raw: base(map[string]interface{}{"custom_tags": map[string]interface{}{long: "v"}}), wantErr: "key too long"},
+		"custom tag value length":               {raw: base(map[string]interface{}{"custom_tags": map[string]interface{}{"k": longValue}}), wantErr: "value too long"},
+		"multi-byte tag value":                  {raw: base(map[string]interface{}{"custom_tags": map[string]interface{}{"k": maxMultiByteValue}})},
+		"aws: tag key prefix":                   {raw: base(map[string]interface{}{"custom_tags": map[string]interface{}{"AWS:team": "v"}}), wantErr: `must not start with "aws:"`},
+		"empty tag key":                         {raw: base(map[string]interface{}{"custom_tags": map[string]interface{}{"": "v"}}), wantErr: "must not be empty"},
+		"invalid tag characters":                {raw: base(map[string]interface{}{"custom_tags": map[string]interface{}{"k": "*.example.com"}}), wantErr: "invalid custom tag characters"},
+		"valid template":                        {raw: base(map[string]interface{}{"certificate_name_template": "vault-{{ .MountAccessor }}-{{ .CommonName }}"})},
+		"invalid template":                      {raw: base(map[string]interface{}{"certificate_name_template": "{{ .CommonName "}), wantErr: "not a valid template"},
+		"zero identity ttl":                     {raw: base(map[string]interface{}{"identity_token_ttl": 0}), wantErr: "expected identity_token_ttl to be at least"},
+		"missing delivery mode":                 {raw: map[string]interface{}{"name": "acm-dest"}, wantErr: "delivery_mode"},
+		"valid role arn":                        {raw: base(map[string]interface{}{"role_arn": "arn:aws:iam::123456789012:role/path/my-role"})},
+		"invalid role arn":                      {raw: base(map[string]interface{}{"role_arn": "arn:aws:iam::123456789012:user/me"}), wantErr: "must be an IAM role ARN"},
 		"access key without secret": {
 			raw:     base(map[string]interface{}{"access_key_id": "AKIA"}),
 			wantErr: "all of",

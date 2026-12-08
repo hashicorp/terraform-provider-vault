@@ -100,6 +100,9 @@ The following arguments are supported:
   existing destination to change. Setting a region on a destination created without one is applied in
   place, and Vault rejects it if it differs from the region the destination already uses.
 
+  ~> **Warning** Replacing the destination deletes it first, and Vault refuses to delete a destination that
+  still has associations. Remove all of its associations before changing a configured `region`.
+
 * `role_arn` - (Optional) Specifies a role to assume when connecting to AWS. Must be an IAM role ARN, for
   example `arn:aws:iam::123456789012:role/vault-acm-sync`. When assuming a role, Vault uses temporary STS
   credentials to authenticate. The value is mutable as long as the new role targets the same AWS account ID.
@@ -118,8 +121,9 @@ The following arguments are supported:
   keeps the current template.
 
 * `custom_tags` - (Optional) Custom tags to set on the certificates imported into ACM. ACM allows at most
-  50 tags per certificate, including the `hashicorp:vault` and `name` tags that Vault applies, so at most
-  48 custom tags can be set, or 49 if one of those two keys is set as a custom tag. Tag keys must be
+  50 tags per certificate, including the `hashicorp:vault`, `name`, `association_id` and `serial_number`
+  tags that Vault applies when it issues a certificate, so at most 46 custom tags can be set. A key from
+  that list that is also set as a custom tag is only counted once. Tag keys must be
   1 to 128 characters long, must not start with `aws:`, and values must be at most 256 characters long.
   Keys and values may only contain letters, digits, spaces, and the characters `_ . : / = + - @`.
   These rules are validated when the configuration is planned. Removing all tags clears them in Vault.
@@ -156,6 +160,11 @@ The following arguments are supported:
 * `identity_token_key_wo_version` - (Optional) This is used along with `identity_token_key_wo` to track
   updates as `identity_token_key_wo` is a write-only field. Increment this field to update `identity_token_key_wo`.
   Required with `identity_token_key_wo`, and the other way around.
+
+## Destroying the destination
+
+Vault does not delete a destination that still has associations. Remove all associations of the
+destination before destroying it, as with the other secrets sync destinations.
 
 ## Attributes Reference
 
