@@ -42,6 +42,9 @@ const (
 	envAWSACMVaultEnvCreds = "TEST_AWS_ACM_USE_VAULT_ENV_CREDS"
 	envAWSACMRoleARN       = "TEST_AWS_ACM_ROLE_ARN"
 	envAWSACMExternalID    = "TEST_AWS_ACM_EXTERNAL_ID"
+	// envAWSACMPKIAssociations enables the tests that need a Vault server with the PKI association
+	// API and the check that refuses to delete a destination with PKI associations.
+	envAWSACMPKIAssociations = "TEST_AWS_ACM_PKI_ASSOCIATIONS"
 )
 
 type awsACMTestCreds struct {
@@ -192,7 +195,12 @@ func TestAWSACMSecretsSyncDestination(t *testing.T) {
 // TestAWSACMSecretsSyncDestination_destroyWithPKIAssociation verifies that Vault refuses a plain
 // destroy of a destination that still has a PKI association, as documented for the resource, and
 // that the destination can be removed once the association is dropped with force_delete.
+//
+// The delete check is a Vault change that is not part of every 2.3.0 server: without it a plain
+// delete succeeds and this test fails. It is skipped unless TEST_AWS_ACM_PKI_ASSOCIATIONS is set,
+// and the gate should be replaced by a version check once the change is released.
 func TestAWSACMSecretsSyncDestination_destroyWithPKIAssociation(t *testing.T) {
+	testutil.SkipTestEnvUnset(t, envAWSACMPKIAssociations)
 	destName := acctest.RandomWithPrefix("tf-sync-dest-aws-acm-assoc")
 	pkiMount := acctest.RandomWithPrefix("tf-acm-pki")
 	roleName := "tf-acm-role"
