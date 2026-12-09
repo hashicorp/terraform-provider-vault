@@ -1,5 +1,9 @@
 ## Unreleased
 
+FEATURES:
+
+* **New Resource**: Add `vault_secrets_sync_aws_acm_destination` to sync PKI certificates to AWS Certificate Manager. Requires Vault Enterprise 2.3.0+. ([#3120](https://github.com/hashicorp/terraform-provider-vault/pull/3120))
+
 IMPROVEMENTS:
 
 * `vault_tpm_auth_backend_role`: Add support for configuring roles using friendly identity names with `tpm_names` and `tpmgroup_names`. Requires Vault Enterprise 2.2.3 or later. ([#3123](https://github.com/hashicorp/terraform-provider-vault/pull/3123))

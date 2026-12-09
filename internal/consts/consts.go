@@ -598,6 +598,8 @@ const (
 	FieldLink                               = "link"
 	FieldGranularity                        = "granularity"
 	FieldGranularityLevel                   = "granularity_level"
+	FieldDeliveryMode                       = "delivery_mode"
+	FieldCertificateNameTemplate            = "certificate_name_template"
 	FieldLocationalKmsKeys                  = "locational_kms_keys"
 	FieldGlobalKmsKey                       = "global_kms_key"
 	FieldReplicationLocations               = "replication_locations"
