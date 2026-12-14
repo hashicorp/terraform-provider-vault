@@ -22,6 +22,7 @@ import (
 	"net"
 	"net/http"
 	"net/http/httptest"
+	"os"
 	"regexp"
 	"strconv"
 	"strings"
@@ -107,29 +108,39 @@ func newFakeGitHub(t *testing.T, addr string) *fakeGitHub {
 	return f
 }
 
+// newFakeCertificate returns a server certificate for host and the PEM of the
+// CA that signed it. Vault trusts only its system roots, so a CA Vault trusts
+// can be supplied through TF_ACC_GITHUB_FAKE_CA_CERT_FILE and
+// TF_ACC_GITHUB_FAKE_CA_KEY_FILE; otherwise a throwaway CA is generated and
+// only clients given its PEM trust the fake.
 func newFakeCertificate(t *testing.T, host string) (tls.Certificate, string) {
 	t.Helper()
 
-	caKey, err := ecdsa.GenerateKey(elliptic.P256(), rand.Reader)
-	if err != nil {
-		t.Fatal(err)
-	}
-	caTmpl := &x509.Certificate{
-		SerialNumber:          big.NewInt(1),
-		Subject:               pkix.Name{CommonName: "tfvp fake github CA"},
-		NotBefore:             time.Now().Add(-time.Hour),
-		NotAfter:              time.Now().Add(24 * time.Hour),
-		IsCA:                  true,
-		BasicConstraintsValid: true,
-		KeyUsage:              x509.KeyUsageCertSign | x509.KeyUsageCRLSign,
-	}
-	caDER, err := x509.CreateCertificate(rand.Reader, caTmpl, caTmpl, &caKey.PublicKey, caKey)
-	if err != nil {
-		t.Fatal(err)
-	}
-	caCert, err := x509.ParseCertificate(caDER)
-	if err != nil {
-		t.Fatal(err)
+	caCert, caKey, caDER := loadFakeCA(t)
+	if caCert == nil {
+		var err error
+		ecKey, err := ecdsa.GenerateKey(elliptic.P256(), rand.Reader)
+		if err != nil {
+			t.Fatal(err)
+		}
+		caKey = ecKey
+		caTmpl := &x509.Certificate{
+			SerialNumber:          big.NewInt(1),
+			Subject:               pkix.Name{CommonName: "tfvp fake github CA"},
+			NotBefore:             time.Now().Add(-time.Hour),
+			NotAfter:              time.Now().Add(24 * time.Hour),
+			IsCA:                  true,
+			BasicConstraintsValid: true,
+			KeyUsage:              x509.KeyUsageCertSign | x509.KeyUsageCRLSign,
+		}
+		caDER, err = x509.CreateCertificate(rand.Reader, caTmpl, caTmpl, caKey.Public(), caKey)
+		if err != nil {
+			t.Fatal(err)
+		}
+		caCert, err = x509.ParseCertificate(caDER)
+		if err != nil {
+			t.Fatal(err)
+		}
 	}
 
 	leafKey, err := ecdsa.GenerateKey(elliptic.P256(), rand.Reader)
@@ -638,4 +649,37 @@ func TestFakeGitHub_RateLimitHeadersOff(t *testing.T) {
 			t.Fatalf("unexpected rate-limit header %q", k)
 		}
 	}
+}
+
+const (
+	envVarFakeCACertFile = "TF_ACC_GITHUB_FAKE_CA_CERT_FILE"
+	envVarFakeCAKeyFile  = "TF_ACC_GITHUB_FAKE_CA_KEY_FILE"
+)
+
+// loadFakeCA reads the CA named by the environment. It returns nil when
+// neither variable is set.
+func loadFakeCA(t *testing.T) (*x509.Certificate, crypto.Signer, []byte) {
+	t.Helper()
+
+	certFile, keyFile := os.Getenv(envVarFakeCACertFile), os.Getenv(envVarFakeCAKeyFile)
+	if certFile == "" && keyFile == "" {
+		return nil, nil, nil
+	}
+	if certFile == "" || keyFile == "" {
+		t.Fatalf("set both %s and %s, or neither", envVarFakeCACertFile, envVarFakeCAKeyFile)
+	}
+
+	pair, err := tls.LoadX509KeyPair(certFile, keyFile)
+	if err != nil {
+		t.Fatalf("loading the fake CA: %s", err)
+	}
+	cert, err := x509.ParseCertificate(pair.Certificate[0])
+	if err != nil {
+		t.Fatalf("parsing the fake CA: %s", err)
+	}
+	key, ok := pair.PrivateKey.(crypto.Signer)
+	if !ok {
+		t.Fatalf("the fake CA key in %s cannot sign", keyFile)
+	}
+	return cert, key, pair.Certificate[0]
 }

@@ -24,7 +24,7 @@ import (
 	"github.com/hashicorp/terraform-provider-vault/internal/framework/model"
 )
 
-// privateDataKey holds what Close needs to invalidate the token.
+// privateDataKey holds what Close needs to revoke the token's lease.
 const privateDataKey = "github_token"
 
 var _ ephemeral.EphemeralResource = &GitHubAccessTokenEphemeralResource{}
@@ -36,7 +36,7 @@ var NewGitHubAccessTokenEphemeralResource = func() ephemeral.EphemeralResource {
 }
 
 // GitHubAccessTokenEphemeralResource reads a GitHub installation token from a
-// role and invalidates it when Terraform closes the resource.
+// role and revokes its lease when Terraform closes the resource.
 type GitHubAccessTokenEphemeralResource struct {
 	base.EphemeralResourceWithConfigure
 }
@@ -144,8 +144,8 @@ func (r *GitHubAccessTokenEphemeralResource) Schema(_ context.Context, _ ephemer
 			},
 		},
 		MarkdownDescription: "Reads a GitHub installation access token from a Vault GitHub secrets engine role. " +
-			"The token is never stored in state or plan. When Terraform closes the resource, the token is " +
-			"invalidated through the engine's `revoke` endpoint and the lease is revoked; failures are warnings. " +
+			"The token is never stored in state or plan. When Terraform closes the resource, the lease is " +
+			"revoked, which invalidates the token at GitHub; a failure is a warning. " +
 			"Requires Vault Enterprise.",
 	}
 	base.MustAddBaseEphemeralSchema(&resp.Schema)
@@ -193,8 +193,8 @@ func (r *GitHubAccessTokenEphemeralResource) Open(ctx context.Context, req ephem
 		return
 	}
 
-	// Without private data Close cannot invalidate the token, so a failure
-	// here fails the Open.
+	// Without private data Close cannot revoke the lease, so a failure here
+	// fails the Open.
 	pd, err := json.Marshal(accessTokenPrivateData{
 		Token:     apiResp.Token,
 		LeaseID:   secret.LeaseID,
@@ -236,12 +236,13 @@ func nonNil(s []string) []string {
 	return s
 }
 
-// Close invalidates the token and revokes its lease. Neither failure fails the
-// run: the token expires at GitHub within an hour regardless.
+// Close revokes the token's lease, which invalidates the token at GitHub. A
+// failure does not fail the run: the token expires at GitHub within an hour
+// regardless.
 func (r *GitHubAccessTokenEphemeralResource) Close(ctx context.Context, req ephemeral.CloseRequest, resp *ephemeral.CloseResponse) {
 	raw, diags := req.Private.GetKey(ctx, privateDataKey)
 	if diags.HasError() {
-		resp.Diagnostics.AddWarning("GitHub token not revoked", "The cleanup data for the token could not be read, so Vault was not asked to revoke it. It expires at GitHub within one hour.")
+		resp.Diagnostics.AddWarning("GitHub token not revoked", "The cleanup data for the token could not be read, so Vault was not asked to revoke its lease. It expires at GitHub within one hour.")
 		return
 	}
 	if len(raw) == 0 {
@@ -250,7 +251,7 @@ func (r *GitHubAccessTokenEphemeralResource) Close(ctx context.Context, req ephe
 
 	var pd accessTokenPrivateData
 	if err := json.Unmarshal(raw, &pd); err != nil {
-		resp.Diagnostics.AddWarning("GitHub token not revoked", "The cleanup data for the token could not be decoded, so Vault was not asked to revoke it. It expires at GitHub within one hour.")
+		resp.Diagnostics.AddWarning("GitHub token not revoked", "The cleanup data for the token could not be decoded, so Vault was not asked to revoke its lease. It expires at GitHub within one hour.")
 		return
 	}
 
@@ -263,30 +264,21 @@ func (r *GitHubAccessTokenEphemeralResource) Close(ctx context.Context, req ephe
 	resp.Diagnostics.Append(closeAccessToken(ctx, c, pd)...)
 }
 
-// closeAccessToken writes the token to <mount>/revoke, then requests a
-// synchronous lease revoke whatever the first call returned. It never adds an
-// error: every failure is a warning.
+// closeAccessToken requests a synchronous revoke of the token's lease. It
+// never adds an error: a failure is a warning.
 func closeAccessToken(ctx context.Context, c *api.Client, pd accessTokenPrivateData) diag.Diagnostics {
 	var diags diag.Diagnostics
 
-	secret, err := c.Logical().WriteWithContext(ctx, pd.Mount+"/revoke", map[string]any{consts.FieldToken: pd.Token})
-	if err != nil {
+	if pd.LeaseID == "" {
+		diags.AddWarning("GitHub token not revoked", "Vault returned no lease for the token, so there is nothing to revoke. It expires at GitHub within one hour.")
+		return diags
+	}
+	if err := c.Sys().RevokeWithContext(ctx, pd.LeaseID); err != nil {
 		diags.AddWarning("GitHub token not revoked",
-			fmt.Sprintf("Writing the token to %s/revoke failed: %s. The token stays valid at GitHub until it expires.", pd.Mount, redact(err.Error(), pd)))
-	} else {
-		status := ""
-		if secret != nil {
-			status, _ = secret.Data["status"].(string)
-		}
-		tflog.Debug(ctx, "Revoked GitHub token", map[string]any{"mount": pd.Mount, "status": status})
+			fmt.Sprintf("Revoking the lease for %s/creds failed: %s. The lease stays until it expires or is revoked on its issuing cluster, and the token stays valid at GitHub until it expires.", pd.Mount, redact(err.Error(), pd)))
+		return diags
 	}
-
-	if pd.LeaseID != "" {
-		if err := c.Sys().RevokeWithContext(ctx, pd.LeaseID); err != nil {
-			diags.AddWarning("Vault lease not revoked",
-				fmt.Sprintf("Revoking the lease for %s/creds failed: %s. The lease stays until it expires or is revoked on its issuing cluster.", pd.Mount, redact(err.Error(), pd)))
-		}
-	}
+	tflog.Debug(ctx, "Revoked GitHub token lease", map[string]any{"mount": pd.Mount})
 	return diags
 }
 

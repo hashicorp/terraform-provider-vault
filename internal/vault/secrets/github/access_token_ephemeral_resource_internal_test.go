@@ -25,25 +25,24 @@ type recordedRequest struct {
 	Method, Path, Query, Body, Namespace string
 }
 
-// fakeVault answers the three endpoints the resource uses and records what it
+// fakeVault answers the two endpoints the resource uses and records what it
 // is asked, in order.
 type fakeVault struct {
-	srv          *httptest.Server
-	mu           sync.Mutex
-	requests     []recordedRequest
-	credsData    map[string]any
-	revokeStatus int
-	leaseStatus  int
+	srv         *httptest.Server
+	mu          sync.Mutex
+	requests    []recordedRequest
+	credsData   map[string]any
+	leaseStatus int
 }
 
 func newFakeVault(t *testing.T) *fakeVault {
 	t.Helper()
-	f := &fakeVault{revokeStatus: http.StatusOK, leaseStatus: http.StatusNoContent}
+	f := &fakeVault{leaseStatus: http.StatusNoContent}
 	f.srv = httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
 		body, _ := io.ReadAll(r.Body)
 		f.mu.Lock()
 		f.requests = append(f.requests, recordedRequest{r.Method, r.URL.Path, r.URL.RawQuery, string(body), r.Header.Get("X-Vault-Namespace")})
-		revokeStatus, leaseStatus, creds := f.revokeStatus, f.leaseStatus, f.credsData
+		leaseStatus, creds := f.leaseStatus, f.credsData
 		f.mu.Unlock()
 
 		w.Header().Set("Content-Type", "application/json")
@@ -52,13 +51,6 @@ func newFakeVault(t *testing.T) *fakeVault {
 			_ = json.NewEncoder(w).Encode(map[string]any{
 				"lease_id": testLeaseID, "lease_duration": 3600, "renewable": false, "data": creds,
 			})
-		case r.URL.Path == "/v1/gh/revoke":
-			w.WriteHeader(revokeStatus)
-			if revokeStatus == http.StatusOK {
-				_, _ = io.WriteString(w, `{"data":{"status":"revoked"}}`)
-			} else {
-				_, _ = io.WriteString(w, `{"errors":["GitHub rejected the revoke"]}`)
-			}
 		case r.URL.Path == "/v1/sys/leases/revoke":
 			w.WriteHeader(leaseStatus)
 			if leaseStatus >= 400 {
@@ -156,22 +148,19 @@ func TestReadAccessToken_fields(t *testing.T) {
 func TestCloseAccessToken(t *testing.T) {
 	tests := []struct {
 		name         string
-		revokeStatus int
 		leaseStatus  int
 		leaseID      string
 		wantWarnings int
 		wantPaths    []string
 	}{
-		{"both succeed", 200, 204, testLeaseID, 0, []string{"/v1/gh/revoke", "/v1/sys/leases/revoke"}},
-		{"token revoke fails, lease revoke still runs", 400, 204, testLeaseID, 1, []string{"/v1/gh/revoke", "/v1/sys/leases/revoke"}},
-		{"lease revoke fails", 200, 500, testLeaseID, 1, []string{"/v1/gh/revoke", "/v1/sys/leases/revoke"}},
-		{"both fail", 400, 500, testLeaseID, 2, []string{"/v1/gh/revoke", "/v1/sys/leases/revoke"}},
-		{"no lease", 200, 204, "", 0, []string{"/v1/gh/revoke"}},
+		{"lease revoked", 204, testLeaseID, 0, []string{"/v1/sys/leases/revoke"}},
+		{"lease revoke fails", 500, testLeaseID, 1, []string{"/v1/sys/leases/revoke"}},
+		{"no lease", 204, "", 1, nil},
 	}
 	for _, tt := range tests {
 		t.Run(tt.name, func(t *testing.T) {
 			f := newFakeVault(t)
-			f.revokeStatus, f.leaseStatus = tt.revokeStatus, tt.leaseStatus
+			f.leaseStatus = tt.leaseStatus
 			pd := accessTokenPrivateData{Token: testToken, LeaseID: tt.leaseID, Namespace: "ns1", Mount: "gh"}
 
 			diags := closeAccessToken(context.Background(), f.client(t, "ns1"), pd)
@@ -199,12 +188,9 @@ func TestCloseAccessToken(t *testing.T) {
 				if r.Namespace != "ns1" {
 					t.Fatalf("request %d: namespace header %q", i, r.Namespace)
 				}
-				if strings.Contains(r.Path, testToken) || strings.Contains(r.Query, testToken) {
-					t.Fatalf("request %d: the token is in the URL", i)
+				if strings.Contains(r.Path, testToken) || strings.Contains(r.Query, testToken) || strings.Contains(r.Body, testToken) {
+					t.Fatalf("request %d: the token is sent to Vault", i)
 				}
-			}
-			if reqs[0].Body != `{"token":"`+testToken+`"}` {
-				t.Fatalf("revoke body: %s", reqs[0].Body)
 			}
 		})
 	}

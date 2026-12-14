@@ -13,23 +13,8 @@ func TestGitHubSecretBackend_configRequestData(t *testing.T) {
 	base := GitHubSecretBackendModel{
 		AppID:            types.Int64Value(42),
 		BaseURL:          types.StringUnknown(),
-		CACert:           types.StringNull(),
 		VerifyConnection: types.BoolNull(),
 	}
-
-	t.Run("absent ca_cert is sent empty so the engine clears it", func(t *testing.T) {
-		if v, ok := configRequestData(base, "KEY")["ca_cert"]; !ok || v != "" {
-			t.Fatalf("ca_cert: got %v, %t; want an empty string", v, ok)
-		}
-	})
-
-	t.Run("ca_cert is sent when set", func(t *testing.T) {
-		m := base
-		m.CACert = types.StringValue("PEM")
-		if got := configRequestData(m, "KEY")["ca_cert"]; got != "PEM" {
-			t.Fatalf("ca_cert %v", got)
-		}
-	})
 
 	t.Run("verify_connection defaults to true", func(t *testing.T) {
 		if got := configRequestData(base, "KEY")["verify_connection"]; got != true {

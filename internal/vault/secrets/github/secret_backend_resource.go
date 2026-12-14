@@ -51,7 +51,6 @@ type GitHubSecretBackendModel struct {
 	Mount               types.String `tfsdk:"mount"`
 	AppID               types.Int64  `tfsdk:"app_id"`
 	BaseURL             types.String `tfsdk:"base_url"`
-	CACert              types.String `tfsdk:"ca_cert"`
 	VerifyConnection    types.Bool   `tfsdk:"verify_connection"`
 	PrivateKeyWO        types.String `tfsdk:"private_key_wo"`
 	PrivateKeyWOVersion types.Int64  `tfsdk:"private_key_wo_version"`
@@ -82,10 +81,6 @@ func (r *GitHubSecretBackendResource) Schema(_ context.Context, _ resource.Schem
 				Optional: true,
 				Computed: true,
 				Default:  stringdefault.StaticString(defaultBaseURL),
-			},
-			consts.FieldCACert: schema.StringAttribute{
-				MarkdownDescription: "PEM-encoded CA certificates trusted for `base_url` in addition to the system roots.",
-				Optional:            true,
 			},
 			consts.FieldVerifyConnection: schema.BoolAttribute{
 				MarkdownDescription: "Whether Vault checks the App credentials against GitHub before saving. " +
@@ -135,10 +130,6 @@ func configRequestData(plan GitHubSecretBackendModel, keyPEM string) map[string]
 	if !plan.BaseURL.IsNull() && !plan.BaseURL.IsUnknown() && plan.BaseURL.ValueString() != "" {
 		data[consts.FieldBaseURL] = plan.BaseURL.ValueString()
 	}
-	// The engine merges submitted fields over the stored config, so an empty
-	// value is how an absent ca_cert is cleared, also on create over a config
-	// that already exists.
-	data[consts.FieldCACert] = plan.CACert.ValueString()
 	return data
 }
 
@@ -207,11 +198,6 @@ func (r *GitHubSecretBackendResource) refresh(ctx context.Context, cli *api.Clie
 	}
 	if v, ok := secret.Data[consts.FieldBaseURL].(string); ok {
 		data.BaseURL = types.StringValue(v)
-	}
-	if v, ok := secret.Data[consts.FieldCACert].(string); ok && v != "" {
-		data.CACert = types.StringValue(v)
-	} else {
-		data.CACert = types.StringNull()
 	}
 	if data.VerifyConnection.IsNull() || data.VerifyConnection.IsUnknown() {
 		data.VerifyConnection = types.BoolValue(true)

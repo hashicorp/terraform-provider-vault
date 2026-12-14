@@ -138,12 +138,11 @@ resource "vault_mount" "test" {
 }
 
 // backendCfg renders the mount and vault_github_secret_backend. Zero values
-// mean: base_url is the fake's URL, ca_cert is the fake's CA, and
-// verify_connection is left to its default.
+// mean: base_url is the fake's URL and verify_connection is left to its
+// default.
 type backendCfg struct {
 	BaseURL     string
 	OmitBaseURL bool
-	OmitCACert  bool
 	Verify      string
 	Version     int
 	OmitVersion bool
@@ -159,9 +158,6 @@ func (c backendCfg) render(mount string, f *fakeGitHub) string {
 		baseURLLine = ""
 	}
 	var extra strings.Builder
-	if !c.OmitCACert {
-		fmt.Fprintf(&extra, "  ca_cert = <<-EOT\n%sEOT\n", f.CACertPEM())
-	}
 	if c.Verify != "" {
 		fmt.Fprintf(&extra, "  verify_connection = %s\n", c.Verify)
 	}
