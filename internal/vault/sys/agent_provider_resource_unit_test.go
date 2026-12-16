@@ -10,6 +10,7 @@ import (
 
 	"github.com/hashicorp/terraform-plugin-framework/resource"
 	"github.com/hashicorp/terraform-plugin-framework/resource/schema"
+	"github.com/hashicorp/terraform-plugin-framework/schema/validator"
 	"github.com/hashicorp/terraform-plugin-framework/types"
 )
 
@@ -47,6 +48,30 @@ func TestAgentProviderResourceSchema(t *testing.T) {
 			t.Errorf("schema field %q has unexpected type %T", field, attr)
 		}
 	}
+}
+
+func TestAgentProviderNameRejectsEmptyString(t *testing.T) {
+	ctx := context.Background()
+	response := &resource.SchemaResponse{}
+	NewAgentProviderResource().Schema(ctx, resource.SchemaRequest{}, response)
+	if response.Diagnostics.HasError() {
+		t.Fatalf("Schema method diagnostics: %+v", response.Diagnostics)
+	}
+
+	name := response.Schema.Attributes["name"].(schema.StringAttribute)
+	if len(name.Validators) == 0 {
+		t.Fatal("name attribute has no validators")
+	}
+	for _, nameValidator := range name.Validators {
+		var validation validator.StringResponse
+		nameValidator.ValidateString(ctx, validator.StringRequest{
+			ConfigValue: types.StringValue(""),
+		}, &validation)
+		if validation.Diagnostics.HasError() {
+			return
+		}
+	}
+	t.Fatal("empty name was accepted")
 }
 
 func TestAgentProviderPayload(t *testing.T) {

@@ -49,7 +49,7 @@ The following arguments are supported:
 
 * `enabled` - (Optional) Whether Vault synchronizes agents from this provider. Defaults to `false`.
 
-* `sync_frequency` - (Optional) The synchronization interval as a duration string. Must be at least `1h`. Defaults to `24h`.
+* `sync_frequency` - (Optional) The synchronization interval as a duration string with whole-second precision (sub-second values are not supported). Must be at least `1h`. Defaults to `24h`.
 
 * `verify_connection` - (Optional) Verify the provider's authentication before each create or update. Defaults to `true`. This validates authentication, not permissions required for synchronization.
 

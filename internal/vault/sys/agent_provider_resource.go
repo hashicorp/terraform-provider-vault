@@ -111,6 +111,7 @@ func (r *AgentProviderResource) Schema(_ context.Context, _ resource.SchemaReque
 				Required:            true,
 				MarkdownDescription: "The name of the provider configuration.",
 				PlanModifiers:       []planmodifier.String{stringplanmodifier.RequiresReplace()},
+				Validators:          []validator.String{stringvalidator.LengthAtLeast(1)},
 			},
 			"enabled": schema.BoolAttribute{
 				Optional:            true,
