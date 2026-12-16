@@ -10,7 +10,6 @@ import (
 	"encoding/json"
 	"fmt"
 
-	"github.com/hashicorp/terraform-plugin-framework-validators/int64validator"
 	"github.com/hashicorp/terraform-plugin-framework-validators/stringvalidator"
 	"github.com/hashicorp/terraform-plugin-framework/diag"
 	"github.com/hashicorp/terraform-plugin-framework/path"
@@ -97,6 +96,19 @@ type RaftSnapshotAgentConfigModel struct {
 	AzureEndpoint        types.String `tfsdk:"azure_endpoint"`
 	AzureClientID        types.String `tfsdk:"azure_client_id"`
 	AzureAuthMode        types.String `tfsdk:"azure_auth_mode"`
+
+	// OCI Object Storage fields
+	OCIAuthMode               types.String `tfsdk:"oci_auth_mode"`
+	OCIRegion                 types.String `tfsdk:"oci_region"`
+	OCINamespace              types.String `tfsdk:"oci_namespace"`
+	OCIBucket                 types.String `tfsdk:"oci_bucket"`
+	OCIEndpoint               types.String `tfsdk:"oci_endpoint"`
+	OCIKMSKeyID               types.String `tfsdk:"oci_kms_key_id"`
+	OCITenancyOCID            types.String `tfsdk:"oci_tenancy_ocid"`
+	OCIUserOCID               types.String `tfsdk:"oci_user_ocid"`
+	OCIFingerprint            types.String `tfsdk:"oci_fingerprint"`
+	OCIPrivateKeyWO           types.String `tfsdk:"oci_private_key_wo"`
+	OCIPrivateKeyPassphraseWO types.String `tfsdk:"oci_private_key_passphrase_wo"`
 }
 
 // Metadata defines the resource name
@@ -137,12 +149,12 @@ func (r *RaftSnapshotAgentConfigResource) Schema(_ context.Context, _ resource.S
 			},
 			consts.FieldStorageType: schema.StringAttribute{
 				Required:            true,
-				MarkdownDescription: `What storage service to send snapshots to. One of "local", "azure-blob", "aws-s3", or "google-gcs".`,
+				MarkdownDescription: `What storage service to send snapshots to. One of "local", "azure-blob", "aws-s3", "google-gcs", or "oracle-oci".`,
 				PlanModifiers: []planmodifier.String{
 					stringplanmodifier.RequiresReplace(),
 				},
 				Validators: []fwvalidator.String{
-					stringvalidator.OneOf("local", "azure-blob", "aws-s3", "google-gcs"),
+					stringvalidator.OneOf("local", "azure-blob", "aws-s3", "google-gcs", "oracle-oci"),
 				},
 			},
 			consts.FieldAutoloadEnabled: schema.BoolAttribute{
@@ -198,7 +210,7 @@ func (r *RaftSnapshotAgentConfigResource) Schema(_ context.Context, _ resource.S
 					int64planmodifier.UseStateForUnknown(),
 				},
 				Validators: []fwvalidator.Int64{
-					int64validator.AlsoRequires(path.MatchRoot(consts.FieldAWSSecretAccessKeyWO)),
+					secretsWOVersionValidator{},
 				},
 				MarkdownDescription: "Version number for write-only secret updates. " +
 					"If not set, the provider automatically detects changes to write-only secrets " +
@@ -280,6 +292,59 @@ func (r *RaftSnapshotAgentConfigResource) Schema(_ context.Context, _ resource.S
 					"Possible values are 'shared', 'managed', or 'environment'. " +
 					"Requires Vault Enterprise 1.18.0+.",
 			},
+			consts.FieldOCIAuthMode: schema.StringAttribute{
+				Optional: true,
+				MarkdownDescription: "OCI authentication mode. Required for oracle-oci storage. " +
+					"Possible values are 'oke_workload_identity', 'instance_principal', 'resource_principal', or 'api_key'. " +
+					"Requires Vault Enterprise 2.3.0+.",
+			},
+			consts.FieldOCIRegion: schema.StringAttribute{
+				Optional:            true,
+				MarkdownDescription: "OCI region the bucket is in.",
+			},
+			consts.FieldOCINamespace: schema.StringAttribute{
+				Optional:            true,
+				MarkdownDescription: "OCI Object Storage namespace.",
+			},
+			consts.FieldOCIBucket: schema.StringAttribute{
+				Optional:            true,
+				MarkdownDescription: "OCI Object Storage bucket to write snapshots to.",
+			},
+			consts.FieldOCIEndpoint: schema.StringAttribute{
+				Optional: true,
+				MarkdownDescription: "OCI Object Storage endpoint, an https URL with a host. " +
+					"Typically only set for private endpoints or dedicated regions.",
+			},
+			consts.FieldOCIKMSKeyID: schema.StringAttribute{
+				Optional:            true,
+				MarkdownDescription: "OCID of the OCI Vault key used for server-side encryption.",
+			},
+			consts.FieldOCITenancyOCID: schema.StringAttribute{
+				Optional:            true,
+				MarkdownDescription: "OCI tenancy OCID. Required when oci_auth_mode is 'api_key'.",
+			},
+			consts.FieldOCIUserOCID: schema.StringAttribute{
+				Optional:            true,
+				MarkdownDescription: "OCI user OCID. Required when oci_auth_mode is 'api_key'.",
+			},
+			consts.FieldOCIFingerprint: schema.StringAttribute{
+				Optional:            true,
+				MarkdownDescription: "OCI API key fingerprint. Required when oci_auth_mode is 'api_key'.",
+			},
+			consts.FieldOCIPrivateKeyWO: schema.StringAttribute{
+				Optional:  true,
+				WriteOnly: true,
+				Sensitive: true,
+				MarkdownDescription: "PEM-encoded OCI API private key. Required when oci_auth_mode is 'api_key'. " +
+					"Write-only: never stored in state.",
+			},
+			consts.FieldOCIPrivateKeyPassphraseWO: schema.StringAttribute{
+				Optional:  true,
+				WriteOnly: true,
+				Sensitive: true,
+				MarkdownDescription: "Passphrase for oci_private_key_wo. Only used when oci_auth_mode is 'api_key'. " +
+					"Write-only: never stored in state.",
+			},
 		},
 		MarkdownDescription: "Manages Raft Snapshot Agent Configuration.",
 	}
@@ -352,16 +417,25 @@ func (r *RaftSnapshotAgentConfigResource) ModifyPlan(ctx context.Context, req re
 
 // calculateSecretsHash computes a SHA-256 hash of all write-only secret values from config.
 func (r *RaftSnapshotAgentConfigResource) calculateSecretsHash(ctx context.Context, config tfsdk.Config) string {
-	var awsSecretWO *string
+	var awsSecretWO, ociPrivateKeyWO, ociPassphraseWO *string
 	config.GetAttribute(ctx, path.Root(consts.FieldAWSSecretAccessKeyWO), &awsSecretWO)
+	config.GetAttribute(ctx, path.Root(consts.FieldOCIPrivateKeyWO), &ociPrivateKeyWO)
+	config.GetAttribute(ctx, path.Root(consts.FieldOCIPrivateKeyPassphraseWO), &ociPassphraseWO)
 
-	if awsSecretWO == nil {
+	if awsSecretWO == nil && ociPrivateKeyWO == nil && ociPassphraseWO == nil {
 		return ""
 	}
 
+	// The AWS entry is written first and unseparated so existing AWS-only hashes stay unchanged.
 	h := sha256.New()
 	if awsSecretWO != nil {
 		h.Write([]byte("aws_secret_access_key_wo:" + *awsSecretWO))
+	}
+	if ociPrivateKeyWO != nil {
+		h.Write([]byte("\noci_private_key_wo:" + *ociPrivateKeyWO))
+	}
+	if ociPassphraseWO != nil {
+		h.Write([]byte("\noci_private_key_passphrase_wo:" + *ociPassphraseWO))
 	}
 	return hex.EncodeToString(h.Sum(nil))
 }
@@ -535,16 +609,26 @@ func (r *RaftSnapshotAgentConfigResource) Delete(ctx context.Context, req resour
 
 // writeOnlySecrets holds write-only secret values read from config.
 type writeOnlySecrets struct {
-	AWSSecretAccessKey string
+	AWSSecretAccessKey      string
+	OCIPrivateKey           string
+	OCIPrivateKeyPassphrase string
 }
 
 // readWriteOnlySecrets reads write-only attribute values from the config.
 func (r *RaftSnapshotAgentConfigResource) readWriteOnlySecrets(ctx context.Context, config tfsdk.Config, diags *diag.Diagnostics) writeOnlySecrets {
 	var s writeOnlySecrets
-	var awsSecretWO *string
+	var awsSecretWO, ociPrivateKeyWO, ociPassphraseWO *string
 	diags.Append(config.GetAttribute(ctx, path.Root(consts.FieldAWSSecretAccessKeyWO), &awsSecretWO)...)
+	diags.Append(config.GetAttribute(ctx, path.Root(consts.FieldOCIPrivateKeyWO), &ociPrivateKeyWO)...)
+	diags.Append(config.GetAttribute(ctx, path.Root(consts.FieldOCIPrivateKeyPassphraseWO), &ociPassphraseWO)...)
 	if awsSecretWO != nil {
 		s.AWSSecretAccessKey = *awsSecretWO
+	}
+	if ociPrivateKeyWO != nil {
+		s.OCIPrivateKey = *ociPrivateKeyWO
+	}
+	if ociPassphraseWO != nil {
+		s.OCIPrivateKeyPassphrase = *ociPassphraseWO
 	}
 	return s
 }
@@ -573,6 +657,47 @@ func (r *RaftSnapshotAgentConfigResource) storeSecretsHash(ctx context.Context, 
 // satisfied by both resource.CreateResponse.Private and resource.UpdateResponse.Private.
 type privateStateSetter interface {
 	SetKey(ctx context.Context, key string, value []byte) diag.Diagnostics
+}
+
+var writeOnlySecretFields = []string{
+	consts.FieldAWSSecretAccessKeyWO,
+	consts.FieldOCIPrivateKeyWO,
+	consts.FieldOCIPrivateKeyPassphraseWO,
+}
+
+// secretsWOVersionValidator requires at least one write-only secret when secrets_wo_version is set.
+type secretsWOVersionValidator struct{}
+
+func (v secretsWOVersionValidator) Description(_ context.Context) string {
+	return fmt.Sprintf("Ensure that at least one of %q is set when this attribute is set", writeOnlySecretFields)
+}
+
+func (v secretsWOVersionValidator) MarkdownDescription(ctx context.Context) string {
+	return v.Description(ctx)
+}
+
+func (v secretsWOVersionValidator) ValidateInt64(ctx context.Context, req fwvalidator.Int64Request, resp *fwvalidator.Int64Response) {
+	if req.ConfigValue.IsNull() {
+		return
+	}
+
+	for _, field := range writeOnlySecretFields {
+		var val types.String
+		diags := req.Config.GetAttribute(ctx, path.Root(field), &val)
+		resp.Diagnostics.Append(diags...)
+		if diags.HasError() {
+			return
+		}
+		if !val.IsNull() {
+			return
+		}
+	}
+
+	resp.Diagnostics.AddAttributeError(
+		req.Path,
+		"Invalid Attribute Combination",
+		fmt.Sprintf("At least one of %q must be specified when %q is specified", writeOnlySecretFields, req.Path),
+	)
 }
 
 // buildConfig constructs the Vault API request payload from the model
@@ -664,6 +789,34 @@ func (r *RaftSnapshotAgentConfigResource) buildConfig(data RaftSnapshotAgentConf
 		}
 	}
 
+	if storageType == "oracle-oci" && provider.IsAPISupported(r.Meta(), provider.VaultVersion230) {
+		if !data.OCIBucket.IsNull() && data.OCIBucket.ValueString() != "" {
+			config[consts.FieldOCIBucket] = data.OCIBucket.ValueString()
+		} else {
+			diags.AddError("Invalid Configuration", "specified oracle-oci storage without setting oci_bucket")
+			return nil, diags
+		}
+		if !data.OCIRegion.IsNull() && data.OCIRegion.ValueString() != "" {
+			config[consts.FieldOCIRegion] = data.OCIRegion.ValueString()
+		} else {
+			diags.AddError("Invalid Configuration", "specified oracle-oci storage without setting oci_region")
+			return nil, diags
+		}
+		setStringIfSet(config, consts.FieldOCIAuthMode, data.OCIAuthMode)
+		setStringIfSet(config, consts.FieldOCINamespace, data.OCINamespace)
+		setStringIfSet(config, consts.FieldOCIEndpoint, data.OCIEndpoint)
+		setStringIfSet(config, consts.FieldOCIKMSKeyID, data.OCIKMSKeyID)
+		setStringIfSet(config, consts.FieldOCITenancyOCID, data.OCITenancyOCID)
+		setStringIfSet(config, consts.FieldOCIUserOCID, data.OCIUserOCID)
+		setStringIfSet(config, consts.FieldOCIFingerprint, data.OCIFingerprint)
+		if wo.OCIPrivateKey != "" {
+			config[consts.FieldOCIPrivateKey] = wo.OCIPrivateKey
+		}
+		if wo.OCIPrivateKeyPassphrase != "" {
+			config[consts.FieldOCIPrivateKeyPassphrase] = wo.OCIPrivateKeyPassphrase
+		}
+	}
+
 	return config, diags
 }
 
@@ -744,6 +897,19 @@ func (r *RaftSnapshotAgentConfigResource) readIntoModel(ctx context.Context, vau
 	if provider.IsAPISupported(r.Meta(), provider.VaultVersion118) {
 		readStringField(resp.Data, consts.FieldAzureClientID, &data.AzureClientID)
 		readStringField(resp.Data, consts.FieldAzureAuthMode, &data.AzureAuthMode)
+	}
+
+	// The OCI private key and passphrase are never returned by Vault.
+	if provider.IsAPISupported(r.Meta(), provider.VaultVersion230) {
+		readStringField(resp.Data, consts.FieldOCIAuthMode, &data.OCIAuthMode)
+		readStringField(resp.Data, consts.FieldOCIRegion, &data.OCIRegion)
+		readStringField(resp.Data, consts.FieldOCINamespace, &data.OCINamespace)
+		readStringField(resp.Data, consts.FieldOCIBucket, &data.OCIBucket)
+		readStringField(resp.Data, consts.FieldOCIEndpoint, &data.OCIEndpoint)
+		readStringField(resp.Data, consts.FieldOCIKMSKeyID, &data.OCIKMSKeyID)
+		readStringField(resp.Data, consts.FieldOCITenancyOCID, &data.OCITenancyOCID)
+		readStringField(resp.Data, consts.FieldOCIUserOCID, &data.OCIUserOCID)
+		readStringField(resp.Data, consts.FieldOCIFingerprint, &data.OCIFingerprint)
 	}
 
 	return diags
