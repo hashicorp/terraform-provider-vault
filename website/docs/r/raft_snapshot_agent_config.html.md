@@ -106,6 +106,51 @@ resource "vault_raft_snapshot_agent_config" "azure_managed_identity" {
 }
 ```
 
+#### OCI Object Storage (OKE Workload Identity)
+
+```hcl
+resource "vault_raft_snapshot_agent_config" "oci_backups" {
+  name             = "oci"
+  interval_seconds = 86400 # 24h
+  retain           = 7
+  path_prefix      = "vault"
+  storage_type     = "oracle-oci"
+
+  # Storage Type Configuration
+  oci_auth_mode = "oke_workload_identity"
+  oci_region    = "us-ashburn-1"
+  oci_namespace = "mytenancyns"
+  oci_bucket    = "vault-snapshots"
+}
+```
+
+#### OCI Object Storage (API Key Authentication)
+
+```hcl
+variable "oci_tenancy_ocid" {}
+variable "oci_user_ocid" {}
+variable "oci_fingerprint" {}
+variable "oci_private_key_path" {}
+
+resource "vault_raft_snapshot_agent_config" "oci_api_key" {
+  name             = "oci-api-key"
+  interval_seconds = 86400 # 24h
+  retain           = 7
+  path_prefix      = "vault"
+  storage_type     = "oracle-oci"
+
+  # Storage Type Configuration
+  oci_auth_mode      = "api_key"
+  oci_region         = "us-ashburn-1"
+  oci_namespace      = "mytenancyns"
+  oci_bucket         = "vault-snapshots"
+  oci_tenancy_ocid   = var.oci_tenancy_ocid
+  oci_user_ocid      = var.oci_user_ocid
+  oci_fingerprint    = var.oci_fingerprint
+  oci_private_key_wo = file(var.oci_private_key_path)
+}
+```
+
 ## Argument Reference
 
 The following arguments are supported:
@@ -126,14 +171,14 @@ The following arguments are supported:
 - `path_prefix` `<required>` - For `storage_type = "local"`, the directory to
   write the snapshots in. For cloud storage types, the bucket prefix to use.
   Types `azure-blob` and `google-gcs` require a trailing `/` (slash).
-  Types `local` and `aws-s3` the trailing `/` is optional.
+  Types `local`, `aws-s3` and `oracle-oci` the trailing `/` is optional.
 
 - `file_prefix` - Within the directory or bucket
   prefix given by `path_prefix`, the file or object name of snapshot files
   will start with this string.
 
 - `storage_type` `<required>` - One of "local", "azure-blob", "aws-s3",
-  or "google-gcs". The remaining parameters described below are all specific to
+  "google-gcs", or "oracle-oci". The remaining parameters described below are all specific to
   the selected `storage_type` and prefixed accordingly.
 
 - `autoload_enabled` - (Optional) Have Vault automatically load the latest snapshot after it is written. This will replace the previously loaded snapshot. Note that this does not mean the snapshot is automatically applied to the cluster, it is just loaded and available for recovery operations.
@@ -242,6 +287,43 @@ The following arguments are supported:
 
 - `azure_endpoint` - Azure blob storage endpoint. This is typically
   only set when using a non-Azure implementation like Azurite.
+
+#### storage_type=oracle-oci
+
+*Requires Vault Enterprise 2.3.0+*.
+
+- `oci_auth_mode` `<required` - OCI authentication mode. **Required by Vault API** when using `storage_type = "oracle-oci"`. Possible values are:
+  - `oke_workload_identity` - OKE workload identity. Vault must run on OKE, and every Vault pod needs
+    the `OCI_RESOURCE_PRINCIPAL_VERSION` and `OCI_RESOURCE_PRINCIPAL_REGION` environment variables.
+  - `instance_principal` - Instance principal, for Vault running on OCI compute.
+  - `resource_principal` - Resource principal, for Vault running as an OCI resource with a principal.
+  - `api_key` - API key authentication, for Vault running outside OCI (requires `oci_tenancy_ocid`,
+    `oci_user_ocid`, `oci_fingerprint` and `oci_private_key_wo`).
+
+- `oci_region` `<required>` - OCI region the bucket is in, for example `us-ashburn-1`.
+
+- `oci_namespace` - OCI Object Storage namespace. **Required by Vault API**.
+
+- `oci_bucket` `<required>` - OCI Object Storage bucket to write snapshots to.
+
+- `oci_endpoint` - OCI Object Storage endpoint, an `https://` URL with a host. This is typically
+  only set for private endpoints or dedicated regions.
+
+- `oci_kms_key_id` - OCID of the OCI Vault key used for server-side encryption.
+
+- `oci_tenancy_ocid` - OCI tenancy OCID. **Required** when `oci_auth_mode = "api_key"`.
+
+- `oci_user_ocid` - OCI user OCID. **Required** when `oci_auth_mode = "api_key"`.
+
+- `oci_fingerprint` - OCI API key fingerprint. **Required** when `oci_auth_mode = "api_key"`.
+
+- `oci_private_key_wo` - PEM-encoded OCI API private key (write-only). This value is sent to Vault
+  but never stored in Terraform state. **Required** when `oci_auth_mode = "api_key"`.
+  Requires Terraform 1.11 or later.
+
+- `oci_private_key_passphrase_wo` - Passphrase for `oci_private_key_wo` (write-only). This value is
+  sent to Vault but never stored in Terraform state. Only used when `oci_auth_mode = "api_key"`.
+  Requires Terraform 1.11 or later.
 
 
 
