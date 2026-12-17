@@ -145,6 +145,13 @@ func TestAgentProviderResourceLifecycle(t *testing.T) {
 					resource.TestCheckResourceAttr(destinationName, "sync_frequency", "90m"),
 				),
 			},
+			{
+				ResourceName:            resourceName,
+				ImportState:             true,
+				ImportStateVerify:       true,
+				ImportStateCheck:        testCheckAgentProviderImportFrequency(time.Hour + 10*time.Second),
+				ImportStateVerifyIgnore: []string{"credentials_wo_version", "sync_frequency", "verify_connection"},
+			},
 		},
 	})
 

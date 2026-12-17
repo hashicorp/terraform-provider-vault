@@ -69,7 +69,7 @@ The following arguments are supported:
 
 * `identity_token_ttl` - (Optional) Lifetime of Vault-issued workload identity tokens as a duration string. Write-only.
 
-All credential arguments are write-only and are not stored in Terraform state. Vault does not return credential values when the provider is read. Credential changes are detected automatically using an opaque hash in Terraform private state. Omitting credential arguments on update leaves their stored Vault values unchanged; Terraform cannot infer remote credential values or clear them by omission.
+All credential arguments are write-only and are not stored in Terraform state. Vault does not return credential values when the provider is read. Credential changes are detected automatically using an opaque hash in Terraform private state. Omitting credential arguments or setting them to `null` on update leaves their stored Vault values unchanged; Terraform cannot infer remote credential values or clear them by omission. Setting a supported string credential to `""` explicitly clears it; for example, clearing `identity_token_key` reverts to the Vault-selected key. This does not apply to the `identity_token_ttl` duration.
 
 ## Attributes Reference
 

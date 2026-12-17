@@ -6,6 +6,7 @@ package sys_test
 import (
 	"fmt"
 	"testing"
+	"time"
 
 	"github.com/hashicorp/terraform-plugin-testing/helper/acctest"
 	"github.com/hashicorp/terraform-plugin-testing/helper/resource"
@@ -63,13 +64,32 @@ func TestAccAgentProvider(t *testing.T) {
 				ResourceName:      resourceName,
 				ImportState:       true,
 				ImportStateVerify: true,
+				ImportStateCheck:  testCheckAgentProviderImportFrequency(2 * time.Hour),
 				ImportStateVerifyIgnore: []string{
 					"credentials_wo_version",
+					"sync_frequency",
 					"verify_connection",
 				},
 			},
 		},
 	})
+}
+
+func testCheckAgentProviderImportFrequency(want time.Duration) resource.ImportStateCheckFunc {
+	return func(states []*terraform.InstanceState) error {
+		if len(states) != 1 {
+			return fmt.Errorf("expected one imported state, got %d", len(states))
+		}
+		value := states[0].Attributes["sync_frequency"]
+		got, err := time.ParseDuration(value)
+		if err != nil {
+			return fmt.Errorf("invalid imported sync_frequency %q: %w", value, err)
+		}
+		if got != want {
+			return fmt.Errorf("imported sync_frequency = %q, want %s", value, want)
+		}
+		return nil
+	}
 }
 
 func testAccAgentProviderConfig(name, syncFrequency, secretAccessKey string) string {
