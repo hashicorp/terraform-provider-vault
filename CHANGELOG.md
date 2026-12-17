@@ -1,5 +1,9 @@
 ## Unreleased
 
+FEATURES:
+
+* **New Resource**: Add `vault_agent_cohort` to manages a cohort under an existing AWS agent provider in Vault Enterprise.
+
 IMPROVEMENTS:
 
 * `vault_tpm_auth_backend_role`: Add support for configuring roles using friendly identity names with `tpm_names` and `tpmgroup_names`. Requires Vault Enterprise 2.2.3 or later. ([#3123](https://github.com/hashicorp/terraform-provider-vault/pull/3123))
