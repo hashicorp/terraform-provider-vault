@@ -11,6 +11,7 @@ import (
 
 	"github.com/hashicorp/terraform-plugin-testing/helper/acctest"
 	"github.com/hashicorp/terraform-plugin-testing/helper/resource"
+	"github.com/hashicorp/terraform-plugin-testing/plancheck"
 	"github.com/hashicorp/terraform-plugin-testing/terraform"
 
 	"github.com/hashicorp/terraform-provider-vault/acctestutil"
@@ -148,6 +149,84 @@ func TestTransitSecretBackendKey_rsa4096(t *testing.T) {
 	})
 }
 
+func TestTransitSecretBackendKey_mldsa(t *testing.T) {
+	backend := acctest.RandomWithPrefix("transit")
+	name := acctest.RandomWithPrefix("key")
+	resourceName := "vault_transit_secret_backend_key.test"
+	resource.Test(t, resource.TestCase{
+		ProtoV5ProviderFactories: testAccProtoV5ProviderFactories(context.Background(), t),
+		PreCheck: func() {
+			acctestutil.TestEntPreCheck(t)
+			SkipIfAPIVersionLT(t, testProvider.Meta(), provider.VaultVersion119)
+		},
+		CheckDestroy: testTransitSecretBackendKeyCheckDestroy,
+		Steps: []resource.TestStep{
+			{
+				Config: testTransitSecretBackendKeyConfig_mldsa(name, backend, "44"),
+				Check: resource.ComposeAggregateTestCheckFunc(
+					resource.TestCheckResourceAttr(resourceName, consts.FieldType, "ml-dsa"),
+					resource.TestCheckResourceAttr(resourceName, consts.FieldParameterSet, "44"),
+				),
+			},
+			{
+				Config: testTransitSecretBackendKeyConfig_mldsa(name, backend, "65"),
+				ConfigPlanChecks: resource.ConfigPlanChecks{
+					PreApply: []plancheck.PlanCheck{
+						plancheck.ExpectResourceAction(resourceName, plancheck.ResourceActionReplace),
+					},
+				},
+				Check: resource.TestCheckResourceAttr(resourceName, consts.FieldParameterSet, "65"),
+			},
+			{
+				ResourceName:            resourceName,
+				ImportState:             true,
+				ImportStateVerify:       true,
+				ImportStateVerifyIgnore: []string{consts.FieldKeySize},
+			},
+		},
+	})
+}
+
+func TestTransitSecretBackendKey_hybrid(t *testing.T) {
+	backend := acctest.RandomWithPrefix("transit")
+	name := acctest.RandomWithPrefix("key")
+	resourceName := "vault_transit_secret_backend_key.test"
+	resource.Test(t, resource.TestCase{
+		ProtoV5ProviderFactories: testAccProtoV5ProviderFactories(context.Background(), t),
+		PreCheck: func() {
+			acctestutil.TestEntPreCheck(t)
+			SkipIfAPIVersionLT(t, testProvider.Meta(), provider.VaultVersion119)
+		},
+		CheckDestroy: testTransitSecretBackendKeyCheckDestroy,
+		Steps: []resource.TestStep{
+			{
+				Config: testTransitSecretBackendKeyConfig_hybrid(name, backend, "ecdsa-p256"),
+				Check: resource.ComposeAggregateTestCheckFunc(
+					resource.TestCheckResourceAttr(resourceName, consts.FieldType, "hybrid"),
+					resource.TestCheckResourceAttr(resourceName, consts.FieldParameterSet, "44"),
+					resource.TestCheckResourceAttr(resourceName, consts.FieldHybridKeyTypePQC, "ml-dsa"),
+					resource.TestCheckResourceAttr(resourceName, consts.FieldHybridKeyTypeEC, "ecdsa-p256"),
+				),
+			},
+			{
+				Config: testTransitSecretBackendKeyConfig_hybrid(name, backend, "ed25519"),
+				ConfigPlanChecks: resource.ConfigPlanChecks{
+					PreApply: []plancheck.PlanCheck{
+						plancheck.ExpectResourceAction(resourceName, plancheck.ResourceActionReplace),
+					},
+				},
+				Check: resource.TestCheckResourceAttr(resourceName, consts.FieldHybridKeyTypeEC, "ed25519"),
+			},
+			{
+				ResourceName:            resourceName,
+				ImportState:             true,
+				ImportStateVerify:       true,
+				ImportStateVerifyIgnore: []string{consts.FieldKeySize},
+			},
+		},
+	})
+}
+
 func TestTransitSecretBackendKey_hmac(t *testing.T) {
 	backend := acctest.RandomWithPrefix("transit")
 	name := acctest.RandomWithPrefix("key")
@@ -241,6 +320,42 @@ resource "vault_transit_secret_backend_key" "test" {
   type = "rsa-4096"
 }
 `, path, name)
+}
+
+func testTransitSecretBackendKeyConfig_mldsa(name, path, parameterSet string) string {
+	return fmt.Sprintf(`
+resource "vault_mount" "transit" {
+  path = "%s"
+  type = "transit"
+}
+
+resource "vault_transit_secret_backend_key" "test" {
+  backend = vault_mount.transit.path
+  name = "%s"
+  deletion_allowed = true
+  type = "ml-dsa"
+  parameter_set = "%s"
+}
+`, path, name, parameterSet)
+}
+
+func testTransitSecretBackendKeyConfig_hybrid(name, path, ecKeyType string) string {
+	return fmt.Sprintf(`
+resource "vault_mount" "transit" {
+  path = "%s"
+  type = "transit"
+}
+
+resource "vault_transit_secret_backend_key" "test" {
+  backend = vault_mount.transit.path
+  name = "%s"
+  deletion_allowed = true
+  type = "hybrid"
+  parameter_set = "44"
+  hybrid_key_type_pqc = "ml-dsa"
+  hybrid_key_type_ec = "%s"
+}
+`, path, name, ecKeyType)
 }
 
 func testTransitSecretBackendKeyConfig_hmac(name, path string) string {

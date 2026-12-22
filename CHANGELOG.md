@@ -7,6 +7,7 @@ IMPROVEMENTS:
 
 BUG FIXES:
 
+* `vault_transit_secret_backend_key`: Read `parameter_set`, `hybrid_key_type_pqc` and `hybrid_key_type_ec` back from Vault, and replace the key when they change. Previously, changes were saved to state without being applied. ([#3138](https://github.com/hashicorp/terraform-provider-vault/issues/3138))
 * `vault_namespace`: Fix `custom_metadata` keys not being removed from Vault when they were removed from the map or set to `null` (e.g. `{ env = null }`). Set `custom_metadata = {}` to remove all metadata. Omitting the `custom_metadata` argument, or setting the whole argument to `null`, leaves existing metadata unchanged. ([#3124](https://github.com/hashicorp/terraform-provider-vault/pull/3124))
 
 ## 5.14.0 (November 24, 2026)
