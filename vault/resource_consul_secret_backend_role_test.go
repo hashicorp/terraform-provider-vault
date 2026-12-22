@@ -11,7 +11,9 @@ import (
 
 	"github.com/hashicorp/terraform-plugin-testing/helper/acctest"
 	"github.com/hashicorp/terraform-plugin-testing/helper/resource"
+	"github.com/hashicorp/terraform-plugin-testing/plancheck"
 	"github.com/hashicorp/terraform-plugin-testing/terraform"
+	"github.com/hashicorp/vault/api"
 
 	"github.com/hashicorp/terraform-provider-vault/internal/consts"
 	"github.com/hashicorp/terraform-provider-vault/internal/provider"
@@ -483,6 +485,159 @@ func TestConsulSecretBackendRole_metadata(t *testing.T) {
 					resource.TestCheckNoResourceAttr(resourceName, "metadata.%"),
 					testConsulSecretBackendRoleVaultMetadata(resourceName, nil),
 				),
+			},
+		},
+	})
+}
+
+// TestConsulSecretBackendRole_metadataDrift verifies that metadata changed in
+// Vault outside Terraform is detected on the next plan and restored from the
+// configuration, both when the stored map is edited and when the role is
+// recreated, which leaves Vault with no metadata record.
+func TestConsulSecretBackendRole_metadataDrift(t *testing.T) {
+	t.Parallel()
+	path := acctest.RandomWithPrefix("tf-test-consul")
+	name := acctest.RandomWithPrefix("tf-test-name")
+	resourceName := "vault_consul_secret_backend_role.test"
+	rolePath := consulSecretBackendRolePath(path, name)
+	config := testConsulSecretBackendRole_metadataConfig(path, name, `metadata = { owner = "payments" }`)
+	wantUpdate := resource.ConfigPlanChecks{
+		PreApply: []plancheck.PlanCheck{
+			plancheck.ExpectResourceAction(resourceName, plancheck.ResourceActionUpdate),
+		},
+	}
+
+	resource.Test(t, resource.TestCase{
+		ProtoV5ProviderFactories: testAccProtoV5ProviderFactories(context.Background(), t),
+		PreCheck: func() {
+			testutil.TestEntPreCheck(t)
+			SkipIfAPIVersionLT(t, testProvider.Meta(), provider.VaultVersion230)
+		},
+		Steps: []resource.TestStep{
+			{
+				Config: config,
+				Check:  testConsulSecretBackendRoleVaultMetadata(resourceName, map[string]interface{}{"owner": "payments"}),
+			},
+			{
+				PreConfig: func() {
+					client, err := api.NewClient(api.DefaultConfig())
+					if err != nil {
+						t.Fatal(err)
+					}
+					if _, err := client.Logical().Write(rolePath, map[string]interface{}{
+						consts.FieldMetadata: map[string]interface{}{"owner": "edited-outside-terraform"},
+					}); err != nil {
+						t.Fatal(err)
+					}
+				},
+				Config:           config,
+				ConfigPlanChecks: wantUpdate,
+				Check: resource.ComposeTestCheckFunc(
+					resource.TestCheckResourceAttr(resourceName, "metadata.owner", "payments"),
+					testConsulSecretBackendRoleVaultMetadata(resourceName, map[string]interface{}{"owner": "payments"}),
+				),
+			},
+			{
+				PreConfig: func() {
+					client, err := api.NewClient(api.DefaultConfig())
+					if err != nil {
+						t.Fatal(err)
+					}
+					if _, err := client.Logical().Delete(rolePath); err != nil {
+						t.Fatal(err)
+					}
+					if _, err := client.Logical().Write(rolePath, map[string]interface{}{
+						"consul_roles": []string{"role-0"},
+					}); err != nil {
+						t.Fatal(err)
+					}
+				},
+				Config:           config,
+				ConfigPlanChecks: wantUpdate,
+				Check: resource.ComposeTestCheckFunc(
+					resource.TestCheckResourceAttr(resourceName, "metadata.owner", "payments"),
+					testConsulSecretBackendRoleVaultMetadata(resourceName, map[string]interface{}{"owner": "payments"}),
+				),
+			},
+		},
+	})
+}
+
+// TestConsulSecretBackendRole_metadataImport verifies that an import reads the
+// stored metadata whether or not the configuration sets the attribute, and that
+// importing a role without stored metadata leaves the attribute null.
+func TestConsulSecretBackendRole_metadataImport(t *testing.T) {
+	t.Parallel()
+	path := acctest.RandomWithPrefix("tf-test-consul")
+	name := acctest.RandomWithPrefix("tf-test-name")
+	resourceName := "vault_consul_secret_backend_role.test"
+	withoutMetadata := testConsulSecretBackendRole_metadataConfig(path, name, ``)
+
+	resource.Test(t, resource.TestCase{
+		ProtoV5ProviderFactories: testAccProtoV5ProviderFactories(context.Background(), t),
+		PreCheck: func() {
+			testutil.TestEntPreCheck(t)
+			SkipIfAPIVersionLT(t, testProvider.Meta(), provider.VaultVersion230)
+		},
+		Steps: []resource.TestStep{
+			{
+				Config: testConsulSecretBackendRole_metadataConfig(path, name, `metadata = { owner = "payments", team = "eco" }`),
+				Check:  testConsulSecretBackendRoleVaultMetadata(resourceName, map[string]interface{}{"owner": "payments", "team": "eco"}),
+			},
+			{
+				Config:            withoutMetadata,
+				ResourceName:      resourceName,
+				ImportState:       true,
+				ImportStateVerify: true,
+			},
+			{
+				Config: withoutMetadata,
+				Check: resource.ComposeTestCheckFunc(
+					resource.TestCheckNoResourceAttr(resourceName, "metadata.%"),
+					testConsulSecretBackendRoleVaultMetadata(resourceName, nil),
+				),
+			},
+			{
+				Config:            withoutMetadata,
+				ResourceName:      resourceName,
+				ImportState:       true,
+				ImportStateVerify: true,
+			},
+		},
+	})
+}
+
+// TestConsulSecretBackendRole_metadataVersionGate verifies that on a server
+// where the metadata gate is closed (Community Edition, older than 2.3.0, or a
+// 2.3.0 pre-release) the attribute is neither sent nor read: the apply
+// succeeds, the plan stays clean, and Vault holds no metadata.
+func TestConsulSecretBackendRole_metadataVersionGate(t *testing.T) {
+	t.Parallel()
+	path := acctest.RandomWithPrefix("tf-test-consul")
+	name := acctest.RandomWithPrefix("tf-test-name")
+	resourceName := "vault_consul_secret_backend_role.test"
+	config := testConsulSecretBackendRole_metadataConfig(path, name, `metadata = { owner = "payments" }`)
+
+	resource.Test(t, resource.TestCase{
+		ProtoV5ProviderFactories: testAccProtoV5ProviderFactories(context.Background(), t),
+		PreCheck: func() {
+			testutil.TestAccPreCheck(t)
+			meta := testProvider.Meta()
+			if provider.IsAPISupported(meta, provider.VaultVersion230) && provider.IsEnterpriseSupported(meta) {
+				t.Skip("metadata is supported by this Vault server")
+			}
+		},
+		Steps: []resource.TestStep{
+			{
+				Config: config,
+				Check: resource.ComposeTestCheckFunc(
+					resource.TestCheckResourceAttr(resourceName, "metadata.owner", "payments"),
+					testConsulSecretBackendRoleVaultMetadata(resourceName, nil),
+				),
+			},
+			{
+				Config:   config,
+				PlanOnly: true,
 			},
 		},
 	})

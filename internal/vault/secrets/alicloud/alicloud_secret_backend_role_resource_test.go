@@ -591,6 +591,59 @@ func TestAccAliCloudSecretBackendRole_metadata(t *testing.T) {
 	})
 }
 
+// TestAccAliCloudSecretBackendRole_metadataVersionGate verifies that on a server
+// where the metadata gate is closed (Community Edition, older than 2.3.0, or a
+// 2.3.0 pre-release) the attribute is neither sent nor read: the apply
+// succeeds, the plan stays clean, and Vault holds no metadata. The AliCloud
+// engine is available in Community Edition, so this runs there too.
+func TestAccAliCloudSecretBackendRole_metadataVersionGate(t *testing.T) {
+	backend := acctest.RandomWithPrefix("tf-test-alicloud")
+	name := acctest.RandomWithPrefix("tf-test-role")
+	resourceName := "vault_alicloud_secret_backend_role.test"
+	rolePath := fmt.Sprintf("%s/role/%s", backend, name)
+	config := testAccAliCloudSecretBackendRoleConfig_metadata(backend, name, `metadata = { owner = "payments" }`)
+
+	resource.Test(t, resource.TestCase{
+		ProtoV5ProviderFactories: providertest.ProtoV5ProviderFactories,
+		PreCheck: func() {
+			acctestutil.TestAccPreCheck(t)
+			meta, ok := acctestutil.TestProvider.Meta().(*provider.ProviderMeta)
+			if !ok {
+				t.Fatal("provider meta is not initialized")
+			}
+			if meta.IsAPISupported(provider.VaultVersion230) && meta.IsEnterpriseSupported() {
+				t.Skip("metadata is supported by this Vault server")
+			}
+		},
+		Steps: []resource.TestStep{
+			{
+				Config: config,
+				Check: resource.ComposeTestCheckFunc(
+					resource.TestCheckResourceAttr(resourceName, "metadata.owner", "payments"),
+					func(s *terraform.State) error {
+						client, err := api.NewClient(api.DefaultConfig())
+						if err != nil {
+							return err
+						}
+						resp, err := client.Logical().Read(rolePath)
+						if err != nil || resp == nil {
+							return fmt.Errorf("reading %s: resp=%v err=%v", rolePath, resp, err)
+						}
+						if got, _ := resp.Data[consts.FieldMetadata].(map[string]interface{}); len(got) != 0 {
+							return fmt.Errorf("Vault holds metadata %v for %s, want none", got, rolePath)
+						}
+						return nil
+					},
+				),
+			},
+			{
+				Config:   config,
+				PlanOnly: true,
+			},
+		},
+	})
+}
+
 func testAccAliCloudSecretBackendRoleConfig_metadata(backend, name, metadata string) string {
 	return fmt.Sprintf(`
 resource "vault_mount" "test" {

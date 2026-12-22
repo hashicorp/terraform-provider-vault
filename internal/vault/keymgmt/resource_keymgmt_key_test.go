@@ -427,6 +427,128 @@ func TestAccKeymgmtKey_metadataClear(t *testing.T) {
 	})
 }
 
+// TestAccKeymgmtKey_metadataEditedOutOfBand verifies that metadata changed in
+// Vault outside Terraform shows as an update on the next plan and is restored
+// from the configuration.
+func TestAccKeymgmtKey_metadataEditedOutOfBand(t *testing.T) {
+	mount := acctest.RandomWithPrefix("tf-test-keymgmt")
+	keyName := acctest.RandomWithPrefix("key")
+	resourceName := "vault_keymgmt_key.test"
+	config := testKeymgmtKey_metadataConfigWith(mount, keyName, `metadata = { owner = "payments" }`)
+
+	resource.Test(t, resource.TestCase{
+		ProtoV5ProviderFactories: providertest.ProtoV5ProviderFactories,
+		PreCheck: func() {
+			acctestutil.TestEntPreCheck(t)
+			acctestutil.SkipIfAPIVersionLT(t, provider.VaultVersion230)
+		},
+		Steps: []resource.TestStep{
+			{
+				Config: config,
+				Check:  testKeymgmtKeyVaultMetadata(resourceName, map[string]interface{}{"owner": "payments"}),
+			},
+			{
+				PreConfig: func() {
+					client, err := api.NewClient(api.DefaultConfig())
+					if err != nil {
+						t.Fatalf("failed to create client: %v", err)
+					}
+					keyPath := fmt.Sprintf("%s/key/%s", mount, keyName)
+					if _, err := client.Logical().Write(keyPath, map[string]interface{}{
+						consts.FieldMetadata: map[string]interface{}{"owner": "edited-outside-terraform"},
+					}); err != nil {
+						t.Fatalf("failed to edit metadata on %s: %v", keyPath, err)
+					}
+				},
+				Config: config,
+				ConfigPlanChecks: resource.ConfigPlanChecks{
+					PreApply: []plancheck.PlanCheck{
+						plancheck.ExpectResourceAction(resourceName, plancheck.ResourceActionUpdate),
+					},
+				},
+				Check: resource.ComposeTestCheckFunc(
+					resource.TestCheckResourceAttr(resourceName, "metadata.owner", "payments"),
+					testKeymgmtKeyVaultMetadata(resourceName, map[string]interface{}{"owner": "payments"}),
+				),
+			},
+		},
+	})
+}
+
+// TestAccKeymgmtKey_metadataImportWithoutConfig verifies that an import reads
+// stored metadata even when the configuration omits the attribute, and that
+// importing a key without stored metadata leaves the attribute null.
+func TestAccKeymgmtKey_metadataImportWithoutConfig(t *testing.T) {
+	mount := acctest.RandomWithPrefix("tf-test-keymgmt")
+	keyName := acctest.RandomWithPrefix("key")
+	resourceName := "vault_keymgmt_key.test"
+	withoutMetadata := testKeymgmtKey_metadataConfigWith(mount, keyName, ``)
+	importStep := resource.TestStep{
+		Config:                               withoutMetadata,
+		ResourceName:                         resourceName,
+		ImportState:                          true,
+		ImportStateIdFunc:                    testAccKeymgmtKeyImportStateIdFunc(resourceName),
+		ImportStateVerify:                    true,
+		ImportStateVerifyIdentifierAttribute: consts.FieldMount,
+		ImportStateVerifyIgnore:              []string{consts.FieldReplicaRegions},
+	}
+
+	resource.Test(t, resource.TestCase{
+		ProtoV5ProviderFactories: providertest.ProtoV5ProviderFactories,
+		PreCheck: func() {
+			acctestutil.TestEntPreCheck(t)
+			acctestutil.SkipIfAPIVersionLT(t, provider.VaultVersion230)
+		},
+		Steps: []resource.TestStep{
+			{
+				Config: testKeymgmtKey_metadataConfigWith(mount, keyName, `metadata = { owner = "payments", team = "eco" }`),
+				Check:  testKeymgmtKeyVaultMetadata(resourceName, map[string]interface{}{"owner": "payments", "team": "eco"}),
+			},
+			importStep,
+			{
+				Config: withoutMetadata,
+				Check: resource.ComposeTestCheckFunc(
+					resource.TestCheckNoResourceAttr(resourceName, "metadata.%"),
+					testKeymgmtKeyVaultMetadata(resourceName, nil),
+				),
+			},
+			importStep,
+		},
+	})
+}
+
+// TestAccKeymgmtKey_metadataVersionGate verifies that on a server where the
+// metadata gate is closed (older than 2.3.0 or a 2.3.0 pre-release) the
+// attribute is neither sent nor read: the apply succeeds, the plan stays clean,
+// and Vault holds no metadata. Key Management itself needs Enterprise.
+func TestAccKeymgmtKey_metadataVersionGate(t *testing.T) {
+	mount := acctest.RandomWithPrefix("tf-test-keymgmt")
+	keyName := acctest.RandomWithPrefix("key")
+	resourceName := "vault_keymgmt_key.test"
+	config := testKeymgmtKey_metadataConfig(mount, keyName)
+
+	resource.Test(t, resource.TestCase{
+		ProtoV5ProviderFactories: providertest.ProtoV5ProviderFactories,
+		PreCheck: func() {
+			acctestutil.TestEntPreCheck(t)
+			acctestutil.SkipIfAPIVersionGTE(t, provider.VaultVersion230)
+		},
+		Steps: []resource.TestStep{
+			{
+				Config: config,
+				Check: resource.ComposeTestCheckFunc(
+					resource.TestCheckResourceAttr(resourceName, "metadata.owner", "payments"),
+					testKeymgmtKeyVaultMetadata(resourceName, nil),
+				),
+			},
+			{
+				Config:   config,
+				PlanOnly: true,
+			},
+		},
+	})
+}
+
 func testKeymgmtKey_metadataConfigWith(mount, keyName, metadata string) string {
 	return fmt.Sprintf(`
 resource "vault_mount" "keymgmt" {
