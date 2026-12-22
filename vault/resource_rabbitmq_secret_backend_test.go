@@ -248,30 +248,21 @@ resource "vault_rabbitmq_secret_backend" "test" {
 	})
 }
 
-// testAccRabbitMQSecretBackendConfig_passwordWOWithDescription is identical
-// to testAccRabbitMQSecretBackendConfig_passwordWO but allows the caller to
-// vary the `description` field. It is used by the regression test for the
-// bug where updating an unrelated field while leaving password_wo_version
-// unchanged caused the apply to fail with a "missing password" error from
-// the rabbitmq plugin endpoint.
-func testAccRabbitMQSecretBackendConfig_passwordWOWithDescription(path, description, connectionUri, username, password string, version int) string {
+func testAccRabbitMQSecretBackendConfig_passwordWOWithVerify(path, connectionUri, username, password string, version int, verify bool) string {
 	return fmt.Sprintf(`
 resource "vault_rabbitmq_secret_backend" "test" {
   path                = "%s"
-  description         = "%s"
   connection_uri      = "%s"
   username            = "%s"
   password_wo         = "%s"
   password_wo_version = %d
-}`, path, description, connectionUri, username, password, version)
+  verify_connection   = %t
+}`, path, connectionUri, username, password, version, verify)
 }
 
-// TestAccRabbitMQSecretBackend_passwordWOPersistsOnUnrelatedUpdate is a
-// regression test for the bug where updating an unrelated field while
-// password_wo_version stays unchanged caused the provider to omit `password`
-// from the request to the full-replace `<mount>/config/connection` endpoint.
-// The rabbitmq plugin rejects an empty password with `missing password`, so
-// the bug surfaces as a hard apply failure rather than silent data loss.
+// TestAccRabbitMQSecretBackend_passwordWOPersistsOnUnrelatedUpdate checks that
+// password_wo is re-sent when another config/connection field changes and
+// password_wo_version does not. Vault rejects the write if it is missing.
 //
 // See https://github.com/hashicorp/terraform-provider-vault/issues/2900.
 func TestAccRabbitMQSecretBackend_passwordWOPersistsOnUnrelatedUpdate(t *testing.T) {
@@ -286,24 +277,18 @@ func TestAccRabbitMQSecretBackend_passwordWOPersistsOnUnrelatedUpdate(t *testing
 		CheckDestroy:             testCheckMountDestroyed(resourceType, consts.MountTypeRabbitMQ, consts.FieldPath),
 		Steps: []resource.TestStep{
 			{
-				Config: testAccRabbitMQSecretBackendConfig_passwordWOWithDescription(
-					path, "initial", connectionUri, username, password, 1),
+				Config: testAccRabbitMQSecretBackendConfig_passwordWOWithVerify(path, connectionUri, username, password, 1, true),
 				Check: resource.ComposeTestCheckFunc(
-					resource.TestCheckResourceAttr(resourceName, consts.FieldPath, path),
-					resource.TestCheckResourceAttr(resourceName, consts.FieldDescription, "initial"),
+					resource.TestCheckResourceAttr(resourceName, consts.FieldVerifyConnection, "true"),
 					resource.TestCheckResourceAttr(resourceName, consts.FieldPasswordWOVersion, "1"),
 				),
 			},
 			{
-				// Update only `description`; keep password_wo_version at 1.
-				// Before the fix, this apply would fail because the provider
-				// would resolve password to "" and the rabbitmq plugin would
-				// reject the empty password.
-				Config: testAccRabbitMQSecretBackendConfig_passwordWOWithDescription(
-					path, "updated", connectionUri, username, password, 1),
+				Config: testAccRabbitMQSecretBackendConfig_passwordWOWithVerify(path, connectionUri, username, password, 1, false),
 				Check: resource.ComposeTestCheckFunc(
-					resource.TestCheckResourceAttr(resourceName, consts.FieldDescription, "updated"),
+					resource.TestCheckResourceAttr(resourceName, consts.FieldVerifyConnection, "false"),
 					resource.TestCheckResourceAttr(resourceName, consts.FieldPasswordWOVersion, "1"),
+					resource.TestCheckNoResourceAttr(resourceName, consts.FieldPasswordWO),
 				),
 			},
 		},
