@@ -134,18 +134,25 @@ func transitSecretBackendKeyResource() *schema.Resource {
 				Default:     0,
 			},
 			consts.FieldParameterSet: {
-				Type:        schema.TypeString,
-				Optional:    true,
+				Type:     schema.TypeString,
+				Optional: true,
+				ForceNew: true,
+				// Vault stores SLH-DSA parameter sets in lower case.
+				DiffSuppressFunc: func(_, old, new string, _ *schema.ResourceData) bool {
+					return strings.EqualFold(old, new)
+				},
 				Description: "The parameter set to use for ML-DSA. Required for ML-DSA and hybrid keys.  Valid values for ML-DSA are `44`, `65`, and `87`. Valid values for SLH-DSA are `slh-dsa-sha2-128s`, `slh-dsa-shake-128s`, `slh-dsa-sha2-128f`, `slh-dsa-shake-128`, `slh-dsa-sha2-192s`, `slh-dsa-shake-192s`, `slh-dsa-sha2-192f`, `slh-dsa-shake-192f`, `slh-dsa-sha2-256s`, `slh-dsa-shake-256s`, `slh-dsa-sha2-256f`, and `slh-dsa-shake-256f`.",
 			},
 			consts.FieldHybridKeyTypeEC: {
 				Type:        schema.TypeString,
 				Optional:    true,
+				ForceNew:    true,
 				Description: "The elliptic curve algorithm to use for hybrid signatures. Supported key types are `ecdsa-p256`, `ecdsa-p384`, `ecdsa-p521`, and `ed25519`.",
 			},
 			consts.FieldHybridKeyTypePQC: {
 				Type:        schema.TypeString,
 				Optional:    true,
+				ForceNew:    true,
 				Description: "The post-quantum algorithm to use for hybrid signatures. Currently, ML-DSA is the only supported key type.",
 			},
 			consts.FieldContext: {
@@ -434,6 +441,8 @@ func transitSecretBackendKeyRead(d *schema.ResourceData, meta interface{}) error
 		consts.FieldSupportsDecryption, consts.FieldSupportsDerivation,
 		consts.FieldSupportsEncryption, consts.FieldSupportsSigning, consts.FieldType,
 		consts.FieldAutoRotatePeriod, consts.FieldContext,
+		// Only returned for key types that use them.
+		consts.FieldParameterSet, consts.FieldHybridKeyTypeEC, consts.FieldHybridKeyTypePQC,
 	}
 
 	for _, f := range fields {
