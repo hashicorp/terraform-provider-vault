@@ -60,6 +60,8 @@ The following arguments are supported:
 
 * `token_scopes` - (Optional, Required for `secret_type = "access_token"`) List of OAuth scopes to assign to `access_token` secrets generated under this role set (`access_token` role sets only).
 
+* `metadata` - (Optional) A map of string key-value pairs to associate with the roleset. Supplying the map replaces all existing metadata, and removing the attribute or setting `metadata = {}` clears it. A maximum of 64 keys is allowed; keys must be 1-128 bytes and values 1-512 bytes. Requires Vault Enterprise 2.3.0+.
+
 * `binding` - (Required) Bindings to create for this roleset. This can be specified multiple times for multiple bindings. Structure is documented below.
 
 The `binding` block supports:
@@ -67,8 +69,6 @@ The `binding` block supports:
 * `resource` - (Required) Resource or resource path for which IAM policy information will be bound. The resource path may be specified in a few different [formats](https://www.vaultproject.io/docs/secrets/gcp/index.html#roleset-bindings).
 
 * `roles` - (Required) List of [GCP IAM roles](https://cloud.google.com/iam/docs/understanding-roles) for the resource.
-
-* `metadata` - (Optional) A map of string key-value pairs to associate with the roleset. Supplying the map replaces all existing metadata, and removing the attribute or setting `metadata = {}` clears it. A maximum of 64 keys is allowed; keys must be 1-128 bytes and values 1-512 bytes. Requires Vault Enterprise 2.3.0+.
 
 ## Attributes Reference
 
