@@ -942,3 +942,37 @@ func TestGetResourceDataInt(t *testing.T) {
 		})
 	}
 }
+
+// TestMetadataVersionGate verifies the check resources use to decide whether to
+// send and read the secrets engine metadata attribute: it needs an Enterprise
+// build at 2.3.0 or later. A pre-release such as 2.3.0-beta1 orders below 2.3.0
+// under semver, so it must keep the attribute off.
+func TestMetadataVersionGate(t *testing.T) {
+	t.Parallel()
+
+	tests := []struct {
+		vaultVersion string
+		want         bool
+	}{
+		{"2.3.0+ent", true},
+		{"2.3.1+ent", true},
+		{"2.4.0+ent.hsic", true},
+		{"2.3.0-beta1+ent", false},
+		{"2.3.0-rc1+ent", false},
+		{"2.2.3+ent", false},
+		{"2.3.0", false},
+		{"2.4.0", false},
+	}
+
+	for _, tt := range tests {
+		t.Run(tt.vaultVersion, func(t *testing.T) {
+			t.Parallel()
+
+			meta := &ProviderMeta{vaultVersion: version.Must(version.NewSemver(tt.vaultVersion))}
+			got := IsAPISupported(meta, VaultVersion230) && IsEnterpriseSupported(meta)
+			if got != tt.want {
+				t.Fatalf("metadata gate for Vault %s: got %v, want %v", tt.vaultVersion, got, tt.want)
+			}
+		})
+	}
+}

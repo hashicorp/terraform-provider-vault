@@ -63,6 +63,8 @@ The following arguments are supported:
 
 * `token_scopes` - (Optional, Required for `secret_type = "access_token"`) List of OAuth scopes to assign to `access_token` secrets generated under this static account (`access_token` static accounts only).
 
+* `metadata` - (Optional) A map of string key-value pairs to associate with the static account. Supplying the map replaces all existing metadata, and removing the attribute or setting `metadata = {}` clears it. A maximum of 64 keys is allowed; keys must be 1-128 bytes and values 1-512 bytes. Requires Vault Enterprise 2.3.0+.
+
 * `binding` - (Optional) Bindings to create for this static account. This can be specified multiple times for multiple bindings. Structure is documented below.
 
 The `binding` block supports:
