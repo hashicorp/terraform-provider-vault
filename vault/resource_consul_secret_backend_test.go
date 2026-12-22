@@ -957,3 +957,50 @@ resource "vault_consul_secret_backend" "test" {
 	 bootstrap = false
 }`, path)
 }
+
+func testConsulSecretBackend_writeOnlyTokenWithScheme(path, scheme string, version int) string {
+	return fmt.Sprintf(`
+resource "vault_consul_secret_backend" "test" {
+  path             = "%s"
+  address          = "127.0.0.1:1"
+  token_wo         = "test-token-wo-%d"
+  token_wo_version = %d
+  scheme           = "%s"
+}`, path, version, version, scheme)
+}
+
+// TestConsulSecretBackend_WriteOnlyTokenPersistsOnUnrelatedUpdate checks that
+// token_wo is re-sent when another config/access field changes and
+// token_wo_version does not. Without the token Vault tries to bootstrap Consul's
+// ACL system, which fails here because nothing listens on the address.
+//
+// See https://github.com/hashicorp/terraform-provider-vault/issues/2900.
+func TestConsulSecretBackend_WriteOnlyTokenPersistsOnUnrelatedUpdate(t *testing.T) {
+	t.Parallel()
+	path := acctest.RandomWithPrefix("tf-test-consul-wo-unrelated")
+	resourceType := "vault_consul_secret_backend"
+	resourceName := resourceType + ".test"
+
+	resource.Test(t, resource.TestCase{
+		ProtoV5ProviderFactories: testAccProtoV5ProviderFactories(context.Background(), t),
+		PreCheck:                 func() { acctestutil.TestAccPreCheck(t) },
+		CheckDestroy:             testCheckMountDestroyed(resourceType, consts.MountTypeConsul, consts.FieldPath),
+		Steps: []resource.TestStep{
+			{
+				Config: testConsulSecretBackend_writeOnlyTokenWithScheme(path, "http", 1),
+				Check: resource.ComposeTestCheckFunc(
+					resource.TestCheckResourceAttr(resourceName, "scheme", "http"),
+					resource.TestCheckResourceAttr(resourceName, consts.FieldTokenWOVersion, "1"),
+				),
+			},
+			{
+				Config: testConsulSecretBackend_writeOnlyTokenWithScheme(path, "https", 1),
+				Check: resource.ComposeTestCheckFunc(
+					resource.TestCheckResourceAttr(resourceName, "scheme", "https"),
+					resource.TestCheckResourceAttr(resourceName, consts.FieldTokenWOVersion, "1"),
+					resource.TestCheckNoResourceAttr(resourceName, consts.FieldTokenWO),
+				),
+			},
+		},
+	})
+}

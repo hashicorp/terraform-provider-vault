@@ -247,3 +247,50 @@ resource "vault_rabbitmq_secret_backend" "test" {
 		},
 	})
 }
+
+func testAccRabbitMQSecretBackendConfig_passwordWOWithVerify(path, connectionUri, username, password string, version int, verify bool) string {
+	return fmt.Sprintf(`
+resource "vault_rabbitmq_secret_backend" "test" {
+  path                = "%s"
+  connection_uri      = "%s"
+  username            = "%s"
+  password_wo         = "%s"
+  password_wo_version = %d
+  verify_connection   = %t
+}`, path, connectionUri, username, password, version, verify)
+}
+
+// TestAccRabbitMQSecretBackend_passwordWOPersistsOnUnrelatedUpdate checks that
+// password_wo is re-sent when another config/connection field changes and
+// password_wo_version does not. Vault rejects the write if it is missing.
+//
+// See https://github.com/hashicorp/terraform-provider-vault/issues/2900.
+func TestAccRabbitMQSecretBackend_passwordWOPersistsOnUnrelatedUpdate(t *testing.T) {
+	path := acctest.RandomWithPrefix("tf-test-rabbitmq-wo-unrelated")
+	connectionUri, username, password := testutil.GetTestRMQCreds(t)
+	resourceType := "vault_rabbitmq_secret_backend"
+	resourceName := resourceType + ".test"
+
+	resource.Test(t, resource.TestCase{
+		ProtoV5ProviderFactories: testAccProtoV5ProviderFactories(context.Background(), t),
+		PreCheck:                 func() { testutil.TestAccPreCheck(t) },
+		CheckDestroy:             testCheckMountDestroyed(resourceType, consts.MountTypeRabbitMQ, consts.FieldPath),
+		Steps: []resource.TestStep{
+			{
+				Config: testAccRabbitMQSecretBackendConfig_passwordWOWithVerify(path, connectionUri, username, password, 1, true),
+				Check: resource.ComposeTestCheckFunc(
+					resource.TestCheckResourceAttr(resourceName, consts.FieldVerifyConnection, "true"),
+					resource.TestCheckResourceAttr(resourceName, consts.FieldPasswordWOVersion, "1"),
+				),
+			},
+			{
+				Config: testAccRabbitMQSecretBackendConfig_passwordWOWithVerify(path, connectionUri, username, password, 1, false),
+				Check: resource.ComposeTestCheckFunc(
+					resource.TestCheckResourceAttr(resourceName, consts.FieldVerifyConnection, "false"),
+					resource.TestCheckResourceAttr(resourceName, consts.FieldPasswordWOVersion, "1"),
+					resource.TestCheckNoResourceAttr(resourceName, consts.FieldPasswordWO),
+				),
+			},
+		},
+	})
+}
