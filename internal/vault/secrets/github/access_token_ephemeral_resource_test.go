@@ -255,15 +255,16 @@ resource "echo" "test" {}
 						}
 						return nil
 					},
-					// The lease revoke is the only revocation: GitHub sees exactly one
-					// revoke per creds token.
+					// Close revokes the token through the mount's revoke path, then the
+					// lease, whose revoke finds the token already invalid: GitHub sees
+					// two revokes per creds token.
 					func(_ *terraform.State) error {
 						minted := len(fake.IssuedTokens()) - issuedBefore
 						if minted == 0 {
 							return fmt.Errorf("no token was minted through creds")
 						}
-						if got, want := fake.Calls(routeRevoke)-revokeCallsBefore, minted; got != want {
-							return fmt.Errorf("GitHub saw %d revokes for %d creds tokens, want %d: Close must revoke only the lease", got, minted, want)
+						if got, want := fake.Calls(routeRevoke)-revokeCallsBefore, 2*minted; got != want {
+							return fmt.Errorf("GitHub saw %d revokes for %d creds tokens, want %d: Close must revoke the token and then its lease", got, minted, want)
 						}
 						return nil
 					},
@@ -308,7 +309,7 @@ resource "echo" "test" {}
 				},
 			},
 			{
-				// The lease revoke fails, yet the apply succeeds: a failure is a warning.
+				// The token and lease revokes fail, yet the apply succeeds: a failure is a warning.
 				PreConfig: func() { fake.SetRevokeStatus(500) },
 				Config:    testGitHubTokenConfig(mount, fake, echo),
 				Check: func(_ *terraform.State) error {
