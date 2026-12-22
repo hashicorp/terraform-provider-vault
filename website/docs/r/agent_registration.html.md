@@ -161,6 +161,23 @@ resource "vault_agent_registration" "example" {
 }
 ```
 
+### Agent Registry Record with Maximum Token Validity
+
+```hcl
+resource "vault_identity_entity" "agent" {
+  name     = "my-agent-entity"
+  policies = ["default"]
+}
+
+resource "vault_agent_registration" "example" {
+  display_name = "my-agent"
+  entity_id    = vault_identity_entity.agent.id
+
+  # Reject JWTs from this agent that are valid for more than 15 minutes (exp - iat)
+  max_token_validity = 900
+}
+```
+
 ## Argument Reference
 
 The following arguments are supported:
@@ -184,6 +201,8 @@ The following arguments are supported:
 * `optional_authorization_details` - (Optional) When `false`, RAR (Rich Authorization Requests) is mandatory and authorization_details must be present in the token. When set to `true`, authorization_details in the JWT token are optional for this agent. This setting works in conjunction with the OAuth Resource Server profile's optional_authorization_details setting - RAR is optional if EITHER is `true`. Defaults to `false`. Requires Vault 2.0.3 or later.
 
 * `local` - (Optional) When `false`, the registration is written to replicated storage and propagated to all performance secondaries. When set to `true`, the registration remains local to the current cluster and is not replicated. The `local` field cannot be updated on a registration. Requires Vault 2.2.0 or later.
+
+* `max_token_validity` - (Optional) The maximum lifetime, in seconds, of JWTs presented by this agent. Vault rejects a JWT when its `exp` claim minus its `iat` claim is greater than this value. Once a limit is set, JWTs must include the `iat` claim. If the OAuth Resource Server profile that validates the JWT also sets `max_token_validity`, Vault checks both limits, so the lower one applies. Defaults to `0`, which means no limit. Removing the argument sets it back to `0` and clears an existing limit. Requires Vault 2.3.0 or later for values other than `0`.
 
 ## Attributes Reference
 

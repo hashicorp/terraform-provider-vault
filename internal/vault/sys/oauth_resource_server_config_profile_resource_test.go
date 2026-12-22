@@ -5,6 +5,7 @@ package sys_test
 
 import (
 	"fmt"
+	"regexp"
 	"strconv"
 	"testing"
 
@@ -610,6 +611,53 @@ func TestAccOAuthResourceServerConfigProfile_localRequiresReplace(t *testing.T) 
 	})
 }
 
+// TestAccOAuthResourceServerConfigProfile_maxTokenValidity tests setting,
+// updating, importing, and clearing max_token_validity.
+func TestAccOAuthResourceServerConfigProfile_maxTokenValidity(t *testing.T) {
+	profileName := acctest.RandomWithPrefix("test-profile")
+	resourceName := "vault_oauth_resource_server_config_profile.test"
+
+	resource.Test(t, resource.TestCase{
+		PreCheck: func() {
+			testAccOAuthResourceServerConfigProfilePreCheck(t, provider.VaultVersion230)
+		},
+		ProtoV5ProviderFactories: providertest.ProtoV5ProviderFactories,
+		Steps: []resource.TestStep{
+			{
+				Config:      testAccOAuthResourceServerConfigProfileConfig_maxTokenValidity(profileName, -1),
+				ExpectError: regexp.MustCompile(`must\s+be\s+at\s+least\s+0`),
+			},
+			{
+				Config: testAccOAuthResourceServerConfigProfileConfig_maxTokenValidity(profileName, 900),
+				Check: resource.ComposeTestCheckFunc(
+					resource.TestCheckResourceAttr(resourceName, consts.FieldProfileName, profileName),
+					resource.TestCheckResourceAttr(resourceName, consts.FieldMaxTokenValidity, "900"),
+				),
+			},
+			{
+				Config: testAccOAuthResourceServerConfigProfileConfig_maxTokenValidity(profileName, 3600),
+				ConfigPlanChecks: resource.ConfigPlanChecks{
+					PreApply: []plancheck.PlanCheck{
+						plancheck.ExpectResourceAction(resourceName, plancheck.ResourceActionUpdate),
+					},
+				},
+				Check: resource.TestCheckResourceAttr(resourceName, consts.FieldMaxTokenValidity, "3600"),
+			},
+			{
+				ResourceName:      resourceName,
+				ImportState:       true,
+				ImportStateIdFunc: testAccOAuthResourceServerConfigProfileImportStateIdFunc(resourceName),
+				ImportStateVerify: true,
+			},
+			{
+				// Removing the argument writes 0, which clears the limit in Vault.
+				Config: testAccOAuthResourceServerConfigProfileConfig_jwks(profileName),
+				Check:  resource.TestCheckResourceAttr(resourceName, consts.FieldMaxTokenValidity, "0"),
+			},
+		},
+	})
+}
+
 // Config helper functions
 
 func testAccOAuthResourceServerConfigProfilePreCheck(t *testing.T, minVersion *version.Version) {
@@ -867,6 +915,20 @@ resource "vault_oauth_resource_server_config_profile" "test" {
   local        = %t
 }
 `, flagBlock, dependsOn, profileName, local)
+}
+
+func testAccOAuthResourceServerConfigProfileConfig_maxTokenValidity(profileName string, maxTokenValidity int) string {
+	flagBlock, dependsOn := oauthActivationFlagHCL()
+	return fmt.Sprintf(`
+%s
+resource "vault_oauth_resource_server_config_profile" "test" {
+%s  profile_name       = "%s"
+  issuer_id          = "https://example.com"
+  use_jwks           = true
+  jwks_uri           = "https://example.com/.well-known/jwks.json"
+  max_token_validity = %d
+}
+`, flagBlock, dependsOn, profileName, maxTokenValidity)
 }
 
 func testAccOAuthResourceServerConfigProfileImportStateIdFunc(resourceName string) resource.ImportStateIdFunc {

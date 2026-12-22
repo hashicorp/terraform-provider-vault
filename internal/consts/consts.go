@@ -915,6 +915,7 @@ const (
 	FieldAuthorizationDetailsClaim    = "authorization_details_claim"
 	FieldUniqueIDClaim                = "unique_id_claim"
 	FieldActorClaim                   = "actor_claim"
+	FieldMaxTokenValidity             = "max_token_validity"
 
 	/*
 		raft snapshot agent config fields

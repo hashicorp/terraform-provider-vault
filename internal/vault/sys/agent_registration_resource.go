@@ -9,13 +9,16 @@ import (
 	"os"
 
 	"github.com/hashicorp/go-uuid"
+	"github.com/hashicorp/terraform-plugin-framework-validators/int64validator"
 	"github.com/hashicorp/terraform-plugin-framework/diag"
 	"github.com/hashicorp/terraform-plugin-framework/resource"
 	"github.com/hashicorp/terraform-plugin-framework/resource/schema"
 	"github.com/hashicorp/terraform-plugin-framework/resource/schema/booldefault"
 	"github.com/hashicorp/terraform-plugin-framework/resource/schema/boolplanmodifier"
+	"github.com/hashicorp/terraform-plugin-framework/resource/schema/int64default"
 	"github.com/hashicorp/terraform-plugin-framework/resource/schema/planmodifier"
 	"github.com/hashicorp/terraform-plugin-framework/resource/schema/stringplanmodifier"
+	"github.com/hashicorp/terraform-plugin-framework/schema/validator"
 	"github.com/hashicorp/terraform-plugin-framework/types"
 	"github.com/hashicorp/terraform-plugin-log/tflog"
 	"github.com/hashicorp/vault/api"
@@ -60,6 +63,7 @@ type AgentRegistrationModel struct {
 	LastUpdatedTime              types.String `tfsdk:"last_updated_time"`
 	OptionalAuthorizationDetails types.Bool   `tfsdk:"optional_authorization_details"`
 	Local                        types.Bool   `tfsdk:"local"`
+	MaxTokenValidity             types.Int64  `tfsdk:"max_token_validity"`
 }
 
 // AgentRegistrationAPIModel describes the Vault API data model.
@@ -75,6 +79,7 @@ type AgentRegistrationAPIModel struct {
 	LastUpdatedTime              string   `json:"last_updated_time" mapstructure:"last_updated_time"`
 	OptionalAuthorizationDetails bool     `json:"optional_authorization_details" mapstructure:"optional_authorization_details"`
 	Local                        bool     `json:"local" mapstructure:"local"`
+	MaxTokenValidity             int64    `json:"max_token_validity" mapstructure:"max_token_validity"`
 }
 
 // Metadata defines the resource name as it would appear in Terraform configurations
@@ -161,6 +166,17 @@ func (r *AgentRegistrationResource) Schema(ctx context.Context, req resource.Sch
 				},
 				MarkdownDescription: "When set to true, the agent registration is not replicated globally and will be local to the current cluster. Defaults to false.",
 			},
+			consts.FieldMaxTokenValidity: schema.Int64Attribute{
+				Optional: true,
+				Computed: true,
+				Default:  int64default.StaticInt64(0),
+				Validators: []validator.Int64{
+					int64validator.AtLeast(0),
+				},
+				MarkdownDescription: "Maximum lifetime, in seconds, of JWTs presented by this agent. Vault rejects a JWT whose `exp` minus `iat` " +
+					"exceeds this value, and JWTs must include `iat` once a limit is set. If the OAuth Resource Server profile also sets " +
+					"`max_token_validity`, both limits apply. Defaults to 0, which means no limit. Requires Vault 2.3.0 or later for values other than 0.",
+			},
 		},
 		MarkdownDescription: "Manages Agent Registry registrations in Vault Enterprise. " +
 			"The Agent Registry allows you to register agents with Vault and apply authorization ceilings to them.",
@@ -229,6 +245,11 @@ func (r *AgentRegistrationResource) Create(ctx context.Context, req resource.Cre
 	// RAR support
 	if !data.OptionalAuthorizationDetails.IsNull() && !data.OptionalAuthorizationDetails.IsUnknown() {
 		vaultRequest[consts.FieldOptionalAuthorizationDetails] = data.OptionalAuthorizationDetails.ValueBool()
+	}
+
+	if err := setMaxTokenValidity(vaultRequest, data.MaxTokenValidity, provider.IsAPISupported(r.Meta(), provider.VaultVersion230)); err != nil {
+		resp.Diagnostics.AddError("Unsupported Vault Version", err.Error())
+		return
 	}
 
 	path := r.registerPath()
@@ -360,6 +381,11 @@ func (r *AgentRegistrationResource) Update(ctx context.Context, req resource.Upd
 	// RAR support
 	if !data.OptionalAuthorizationDetails.IsNull() && !data.OptionalAuthorizationDetails.IsUnknown() {
 		vaultRequest[consts.FieldOptionalAuthorizationDetails] = data.OptionalAuthorizationDetails.ValueBool()
+	}
+
+	if err := setMaxTokenValidity(vaultRequest, data.MaxTokenValidity, provider.IsAPISupported(r.Meta(), provider.VaultVersion230)); err != nil {
+		resp.Diagnostics.AddError("Unsupported Vault Version", err.Error())
+		return
 	}
 
 	// Update by ID
@@ -533,6 +559,9 @@ func (r *AgentRegistrationResource) readFromVault(ctx context.Context, client *a
 
 	// RAR support
 	data.OptionalAuthorizationDetails = types.BoolValue(apiModel.OptionalAuthorizationDetails)
+
+	// Vault versions older than 2.3.0 don't return this field, which leaves it at 0.
+	data.MaxTokenValidity = types.Int64Value(apiModel.MaxTokenValidity)
 
 	// Only update timestamps during Create, Read, and Import (not during Update)
 	// This prevents inconsistent state errors when last_updated_time changes during update

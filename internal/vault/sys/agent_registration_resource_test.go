@@ -5,6 +5,7 @@ package sys_test
 
 import (
 	"fmt"
+	"regexp"
 	"testing"
 
 	"github.com/hashicorp/terraform-plugin-testing/helper/acctest"
@@ -834,4 +835,70 @@ resource "vault_agent_registration" "test" {
   local        = %t
 }
 `, displayName, displayName, local)
+}
+
+// TestAccAgentRegistration_maxTokenValidity tests setting, updating, importing,
+// and clearing max_token_validity.
+func TestAccAgentRegistration_maxTokenValidity(t *testing.T) {
+	displayName := acctest.RandomWithPrefix("test-agent")
+	resourceName := "vault_agent_registration.test"
+
+	resource.Test(t, resource.TestCase{
+		PreCheck: func() {
+			acctestutil.TestAccPreCheck(t)
+			acctestutil.TestEntPreCheck(t)
+			acctestutil.SkipIfAPIVersionLT(t, provider.VaultVersion230)
+		},
+		ProtoV5ProviderFactories: providertest.ProtoV5ProviderFactories,
+		Steps: []resource.TestStep{
+			{
+				Config:      testAccAgentRegistrationConfig_maxTokenValidity(displayName, -1),
+				ExpectError: regexp.MustCompile(`must\s+be\s+at\s+least\s+0`),
+			},
+			{
+				Config: testAccAgentRegistrationConfig_maxTokenValidity(displayName, 900),
+				Check: resource.ComposeTestCheckFunc(
+					resource.TestCheckResourceAttr(resourceName, consts.FieldDisplayName, displayName),
+					resource.TestCheckResourceAttr(resourceName, consts.FieldMaxTokenValidity, "900"),
+				),
+			},
+			{
+				Config: testAccAgentRegistrationConfig_maxTokenValidity(displayName, 3600),
+				ConfigPlanChecks: resource.ConfigPlanChecks{
+					PreApply: []plancheck.PlanCheck{
+						plancheck.ExpectResourceAction(resourceName, plancheck.ResourceActionUpdate),
+					},
+				},
+				Check: resource.TestCheckResourceAttr(resourceName, consts.FieldMaxTokenValidity, "3600"),
+			},
+			{
+				ResourceName:                         resourceName,
+				ImportState:                          true,
+				ImportStateIdFunc:                    testAccAgentRegistrationImportStateIdFunc(resourceName),
+				ImportStateVerify:                    true,
+				ImportStateVerifyIdentifierAttribute: consts.FieldDisplayName,
+				ImportStateVerifyIgnore:              []string{consts.FieldLastUpdatedTime},
+			},
+			{
+				// Removing the argument writes 0, which clears the limit in Vault.
+				Config: testAccAgentRegistrationConfig_basic(displayName),
+				Check:  resource.TestCheckResourceAttr(resourceName, consts.FieldMaxTokenValidity, "0"),
+			},
+		},
+	})
+}
+
+func testAccAgentRegistrationConfig_maxTokenValidity(displayName string, maxTokenValidity int) string {
+	return fmt.Sprintf(`
+resource "vault_identity_entity" "test" {
+  name     = "%s-entity"
+  policies = ["default"]
+}
+
+resource "vault_agent_registration" "test" {
+  display_name       = "%s"
+  entity_id          = vault_identity_entity.test.id
+  max_token_validity = %d
+}
+`, displayName, displayName, maxTokenValidity)
 }
