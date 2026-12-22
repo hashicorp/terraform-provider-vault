@@ -9,6 +9,7 @@ import (
 	"net/url"
 	"os"
 
+	"github.com/hashicorp/terraform-plugin-framework-validators/int64validator"
 	"github.com/hashicorp/terraform-plugin-framework-validators/listvalidator"
 	"github.com/hashicorp/terraform-plugin-framework-validators/stringvalidator"
 	"github.com/hashicorp/terraform-plugin-framework/attr"
@@ -94,6 +95,7 @@ type OAuthResourceServerConfigProfileModel struct {
 	UniqueIDClaim                types.String `tfsdk:"unique_id_claim"`
 	ActorClaim                   types.String `tfsdk:"actor_claim"`
 	Local                        types.Bool   `tfsdk:"local"`
+	MaxTokenValidity             types.Int64  `tfsdk:"max_token_validity"`
 }
 
 // OAuthResourceServerConfigProfileAPIModel describes the Vault API data model
@@ -117,6 +119,7 @@ type OAuthResourceServerConfigProfileAPIModel struct {
 	UniqueIDClaim                string              `json:"unique_id_claim" mapstructure:"unique_id_claim"`
 	ActorClaim                   string              `json:"actor_claim" mapstructure:"actor_claim"`
 	Local                        bool                `json:"local" mapstructure:"local"`
+	MaxTokenValidity             int64               `json:"max_token_validity" mapstructure:"max_token_validity"`
 }
 
 // PublicKeyAPIModel represents a public key in the API
@@ -267,6 +270,17 @@ func (r *OAuthResourceServerConfigProfileResource) Schema(ctx context.Context, r
 				MarkdownDescription: "If true, this profile is cluster-scoped and never replicated to performance secondaries. " +
 					"If false (default), the profile is written to replicated storage and propagated to all secondaries. " +
 					"This field is immutable after creation; delete and recreate the profile to change locality.",
+			},
+			consts.FieldMaxTokenValidity: schema.Int64Attribute{
+				Optional: true,
+				Computed: true,
+				Default:  int64default.StaticInt64(0),
+				Validators: []validator.Int64{
+					int64validator.AtLeast(0),
+				},
+				MarkdownDescription: "Maximum lifetime, in seconds, of JWTs validated by this profile. Vault rejects a JWT whose `exp` minus `iat` " +
+					"exceeds this value, and JWTs must include `iat` once a limit is set. If the agent's registration also sets " +
+					"`max_token_validity`, both limits apply. Defaults to 0, which means no limit. Requires Vault 2.3.0 or later for values other than 0.",
 			},
 		},
 		// Note: ListNestedBlock is used instead of ListNestedAttribute because this provider
@@ -649,6 +663,9 @@ func (r *OAuthResourceServerConfigProfileResource) readFromVault(ctx context.Con
 
 	data.Local = types.BoolValue(apiModel.Local)
 
+	// Vault versions older than 2.3.0 don't return this field, which leaves it at 0.
+	data.MaxTokenValidity = types.Int64Value(apiModel.MaxTokenValidity)
+
 	return true
 }
 
@@ -766,6 +783,10 @@ func (r *OAuthResourceServerConfigProfileResource) buildVaultRequest(ctx context
 
 	if !data.Local.IsNull() && !data.Local.IsUnknown() {
 		vaultRequest[consts.FieldLocal] = data.Local.ValueBool()
+	}
+
+	if err := setMaxTokenValidity(vaultRequest, data.MaxTokenValidity, provider.IsAPISupported(r.Meta(), provider.VaultVersion230)); err != nil {
+		diags.AddError("Unsupported Vault Version", err.Error())
 	}
 
 	return vaultRequest

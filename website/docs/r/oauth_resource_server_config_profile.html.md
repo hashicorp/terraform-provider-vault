@@ -130,6 +130,20 @@ resource "vault_oauth_resource_server_config_profile" "rar_custom_claim" {
 }
 ```
 
+### Profile with Maximum Token Validity
+
+```hcl
+resource "vault_oauth_resource_server_config_profile" "max_validity" {
+  profile_name = "max-validity-profile"
+  issuer_id    = "https://auth.example.com"
+  use_jwks     = true
+  jwks_uri     = "https://auth.example.com/.well-known/jwks.json"
+
+  # Reject JWTs that are valid for more than 15 minutes (exp - iat)
+  max_token_validity = 900
+}
+```
+
 ### Profile in a Namespace
 
 ```hcl
@@ -207,6 +221,8 @@ The following arguments are supported:
 * `unique_id_claim` - (Optional) The JWT claim to use as the unique identifier for the token. If unset, Vault uses the `jti` claim. The `unique_id_claim` field cannot be updated on a profile; changing it forces a new resource. Requires Vault 2.2.0 or later.
 
 * `actor_claim` - (Optional) The JWT claim to use as the actor identifier for delegation and chained-token scenarios (RFC 8693 `act` claim). Requires Vault 2.2.0 or later.
+
+* `max_token_validity` - (Optional) The maximum lifetime, in seconds, of JWTs validated by this profile. Vault rejects a JWT when its `exp` claim minus its `iat` claim is greater than this value. Once a limit is set, JWTs must include the `iat` claim. If the agent's Agent Registry record (`vault_agent_registration`) also sets `max_token_validity`, Vault checks both limits, so the lower one applies. Defaults to `0`, which means no limit. Removing the argument sets it back to `0` and clears an existing limit. Requires Vault 2.3.0 or later for values other than `0`.
 
 
 ## Attributes Reference
