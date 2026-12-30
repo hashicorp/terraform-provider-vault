@@ -954,6 +954,19 @@ const (
 	FieldRotationPolicy            = "rotation_policy"
 	FieldAWSSecretAccessKeyWO      = "aws_secret_access_key_wo"
 	FieldSecretsWOVersion          = "secrets_wo_version"
+	FieldOCIAuthMode               = "oci_auth_mode"
+	FieldOCIRegion                 = "oci_region"
+	FieldOCINamespace              = "oci_namespace"
+	FieldOCIBucket                 = "oci_bucket"
+	FieldOCIEndpoint               = "oci_endpoint"
+	FieldOCIKMSKeyID               = "oci_kms_key_id"
+	FieldOCITenancyOCID            = "oci_tenancy_ocid"
+	FieldOCIUserOCID               = "oci_user_ocid"
+	FieldOCIFingerprint            = "oci_fingerprint"
+	FieldOCIPrivateKey             = "oci_private_key"
+	FieldOCIPrivateKeyPassphrase   = "oci_private_key_passphrase"
+	FieldOCIPrivateKeyWO           = "oci_private_key_wo"
+	FieldOCIPrivateKeyPassphraseWO = "oci_private_key_passphrase_wo"
 
 	/*
 		ephemeral resource constants and write-only attributes

@@ -528,3 +528,232 @@ resource "vault_raft_snapshot_agent_config" "azure_managed_identity" {
   azure_client_id = "test-client-id"
 }`, name)
 }
+
+// Requires Vault Enterprise 2.3.0+. Vault does not contact OCI on write, so no tenancy is needed.
+func TestAccRaftSnapshotAgentConfig_oci(t *testing.T) {
+	name := acctest.RandomWithPrefix("tf-test-raft-snapshot")
+	resourceName := "vault_raft_snapshot_agent_config.oci"
+	resource.ParallelTest(t, resource.TestCase{
+		ProtoV5ProviderFactories: providertest.ProtoV5ProviderFactories,
+		PreCheck: func() {
+			testutil.SkipTestEnvSet(t, "SKIP_RAFT_TESTS")
+			acctestutil.TestEntPreCheck(t)
+			acctestutil.SkipIfAPIVersionLT(t, provider.VaultVersion230)
+		},
+		Steps: []resource.TestStep{
+			{
+				Config: testAccRaftSnapshotAgentConfig_ociWorkloadIdentity(name),
+				Check: resource.ComposeTestCheckFunc(
+					resource.TestCheckResourceAttr(resourceName, consts.FieldName, name),
+					resource.TestCheckResourceAttr(resourceName, consts.FieldStorageType, "oracle-oci"),
+					resource.TestCheckResourceAttr(resourceName, consts.FieldPathPrefix, "oci/"+name),
+					resource.TestCheckResourceAttr(resourceName, consts.FieldOCIAuthMode, "oke_workload_identity"),
+					resource.TestCheckResourceAttr(resourceName, consts.FieldOCIRegion, "us-ashburn-1"),
+					resource.TestCheckResourceAttr(resourceName, consts.FieldOCINamespace, "mytenancyns"),
+					resource.TestCheckResourceAttr(resourceName, consts.FieldOCIBucket, "vault-snapshots"),
+					resource.TestCheckResourceAttr(resourceName, consts.FieldOCIEndpoint, "https://objectstorage.us-ashburn-1.oraclecloud.com"),
+					resource.TestCheckResourceAttr(resourceName, consts.FieldOCIKMSKeyID, "ocid1.key.oc1..aaaa"),
+					resource.TestCheckNoResourceAttr(resourceName, consts.FieldOCITenancyOCID),
+					resource.TestCheckNoResourceAttr(resourceName, consts.FieldSecretsWOVersion),
+				),
+			},
+			{
+				Config: testAccRaftSnapshotAgentConfig_ociAPIKey(name, "pem-v1"),
+				Check: resource.ComposeTestCheckFunc(
+					resource.TestCheckResourceAttr(resourceName, consts.FieldOCIAuthMode, "api_key"),
+					resource.TestCheckResourceAttr(resourceName, consts.FieldOCITenancyOCID, "ocid1.tenancy.oc1..aaaa"),
+					resource.TestCheckResourceAttr(resourceName, consts.FieldOCIUserOCID, "ocid1.user.oc1..aaaa"),
+					resource.TestCheckResourceAttr(resourceName, consts.FieldOCIFingerprint, "12:34:56:78:9a:bc:de:f0:12:34:56:78:9a:bc:de:f0"),
+					resource.TestCheckResourceAttr(resourceName, consts.FieldSecretsWOVersion, "1"),
+					resource.TestCheckNoResourceAttr(resourceName, consts.FieldOCIPrivateKeyWO),
+					resource.TestCheckNoResourceAttr(resourceName, consts.FieldOCIPrivateKeyPassphraseWO),
+				),
+			},
+			{
+				Config: testAccRaftSnapshotAgentConfig_ociAPIKey(name, "pem-v2"),
+				Check: resource.ComposeTestCheckFunc(
+					resource.TestCheckResourceAttr(resourceName, consts.FieldSecretsWOVersion, "2"),
+				),
+			},
+			{
+				Config:   testAccRaftSnapshotAgentConfig_ociAPIKey(name, "pem-v2"),
+				PlanOnly: true,
+			},
+			{
+				Config: testAccRaftSnapshotAgentConfig_ociWorkloadIdentity(name),
+				Check: resource.ComposeTestCheckFunc(
+					resource.TestCheckResourceAttr(resourceName, consts.FieldOCIAuthMode, "oke_workload_identity"),
+					resource.TestCheckNoResourceAttr(resourceName, consts.FieldOCITenancyOCID),
+					resource.TestCheckNoResourceAttr(resourceName, consts.FieldOCIUserOCID),
+					resource.TestCheckNoResourceAttr(resourceName, consts.FieldOCIFingerprint),
+				),
+			},
+			{
+				ResourceName:      resourceName,
+				ImportState:       true,
+				ImportStateVerify: true,
+			},
+		},
+	})
+}
+
+// TestAccRaftSnapshotAgentConfig_ociManualVersion tests a manually managed
+// secrets_wo_version with only OCI write-only secrets set.
+func TestAccRaftSnapshotAgentConfig_ociManualVersion(t *testing.T) {
+	name := acctest.RandomWithPrefix("tf-test-raft-snapshot")
+	resourceName := "vault_raft_snapshot_agent_config.oci_manual"
+	resource.ParallelTest(t, resource.TestCase{
+		ProtoV5ProviderFactories: providertest.ProtoV5ProviderFactories,
+		PreCheck: func() {
+			testutil.SkipTestEnvSet(t, "SKIP_RAFT_TESTS")
+			acctestutil.TestEntPreCheck(t)
+			acctestutil.SkipIfAPIVersionLT(t, provider.VaultVersion230)
+		},
+		Steps: []resource.TestStep{
+			{
+				Config: testAccRaftSnapshotAgentConfig_ociManualVersion(name, "pem-v1", 1),
+				Check: resource.ComposeTestCheckFunc(
+					resource.TestCheckResourceAttr(resourceName, consts.FieldSecretsWOVersion, "1"),
+				),
+			},
+			{
+				Config: testAccRaftSnapshotAgentConfig_ociManualVersion(name, "pem-v2", 3),
+				Check: resource.ComposeTestCheckFunc(
+					resource.TestCheckResourceAttr(resourceName, consts.FieldSecretsWOVersion, "3"),
+				),
+			},
+		},
+	})
+}
+
+func TestAccRaftSnapshotAgentConfig_ociNegative(t *testing.T) {
+	name := acctest.RandomWithPrefix("tf-test-raft-snapshot")
+	resource.ParallelTest(t, resource.TestCase{
+		ProtoV5ProviderFactories: providertest.ProtoV5ProviderFactories,
+		PreCheck: func() {
+			testutil.SkipTestEnvSet(t, "SKIP_RAFT_TESTS")
+			acctestutil.TestEntPreCheck(t)
+			acctestutil.SkipIfAPIVersionLT(t, provider.VaultVersion230)
+		},
+		Steps: []resource.TestStep{
+			{
+				Config:      testAccRaftSnapshotAgentConfig_ociMissingBucket(name),
+				ExpectError: regexp.MustCompile("specified oracle-oci storage without setting oci_bucket"),
+			},
+			{
+				Config:      testAccRaftSnapshotAgentConfig_ociInvalidAuthMode(name),
+				ExpectError: regexp.MustCompile("oci_auth_mode must be one of"),
+			},
+			{
+				Config:      testAccRaftSnapshotAgentConfig_ociAPIKeyMissingTenancy(name),
+				ExpectError: regexp.MustCompile("oci_tenancy_ocid is required"),
+			},
+		},
+	})
+}
+
+func testAccRaftSnapshotAgentConfig_ociWorkloadIdentity(name string) string {
+	return fmt.Sprintf(`
+resource "vault_raft_snapshot_agent_config" "oci" {
+  name             = "%s"
+  interval_seconds = 86400
+  retain           = 7
+  path_prefix      = "oci/%s"
+  storage_type     = "oracle-oci"
+  oci_auth_mode    = "oke_workload_identity"
+  oci_region       = "us-ashburn-1"
+  oci_namespace    = "mytenancyns"
+  oci_bucket       = "vault-snapshots"
+  oci_endpoint     = "https://objectstorage.us-ashburn-1.oraclecloud.com"
+  oci_kms_key_id   = "ocid1.key.oc1..aaaa"
+}`, name, name)
+}
+
+func testAccRaftSnapshotAgentConfig_ociAPIKey(name, privateKey string) string {
+	return fmt.Sprintf(`
+resource "vault_raft_snapshot_agent_config" "oci" {
+  name                          = "%s"
+  interval_seconds              = 86400
+  retain                        = 7
+  path_prefix                   = "oci/%s"
+  storage_type                  = "oracle-oci"
+  oci_auth_mode                 = "api_key"
+  oci_region                    = "us-ashburn-1"
+  oci_namespace                 = "mytenancyns"
+  oci_bucket                    = "vault-snapshots"
+  oci_endpoint                  = "https://objectstorage.us-ashburn-1.oraclecloud.com"
+  oci_kms_key_id                = "ocid1.key.oc1..aaaa"
+  oci_tenancy_ocid              = "ocid1.tenancy.oc1..aaaa"
+  oci_user_ocid                 = "ocid1.user.oc1..aaaa"
+  oci_fingerprint               = "12:34:56:78:9a:bc:de:f0:12:34:56:78:9a:bc:de:f0"
+  oci_private_key_wo            = "%s"
+  oci_private_key_passphrase_wo = "passphrase"
+}`, name, name, privateKey)
+}
+
+func testAccRaftSnapshotAgentConfig_ociManualVersion(name, privateKey string, version int) string {
+	return fmt.Sprintf(`
+resource "vault_raft_snapshot_agent_config" "oci_manual" {
+  name               = "%s"
+  interval_seconds   = 86400
+  retain             = 7
+  path_prefix        = "oci-manual/%s"
+  storage_type       = "oracle-oci"
+  oci_auth_mode      = "api_key"
+  oci_region         = "us-ashburn-1"
+  oci_namespace      = "mytenancyns"
+  oci_bucket         = "vault-snapshots"
+  oci_tenancy_ocid   = "ocid1.tenancy.oc1..aaaa"
+  oci_user_ocid      = "ocid1.user.oc1..aaaa"
+  oci_fingerprint    = "12:34:56:78:9a:bc:de:f0:12:34:56:78:9a:bc:de:f0"
+  oci_private_key_wo = "%s"
+  secrets_wo_version = %d
+}`, name, name, privateKey, version)
+}
+
+func testAccRaftSnapshotAgentConfig_ociMissingBucket(name string) string {
+	return fmt.Sprintf(`
+resource "vault_raft_snapshot_agent_config" "oci_missing_bucket" {
+  name             = "%s"
+  interval_seconds = 86400
+  retain           = 7
+  path_prefix      = "oci/%s"
+  storage_type     = "oracle-oci"
+  oci_auth_mode    = "oke_workload_identity"
+  oci_region       = "us-ashburn-1"
+  oci_namespace    = "mytenancyns"
+}`, name, name)
+}
+
+func testAccRaftSnapshotAgentConfig_ociInvalidAuthMode(name string) string {
+	return fmt.Sprintf(`
+resource "vault_raft_snapshot_agent_config" "oci_invalid_auth_mode" {
+  name             = "%s"
+  interval_seconds = 86400
+  retain           = 7
+  path_prefix      = "oci/%s"
+  storage_type     = "oracle-oci"
+  oci_auth_mode    = "invalid-mode"
+  oci_region       = "us-ashburn-1"
+  oci_namespace    = "mytenancyns"
+  oci_bucket       = "vault-snapshots"
+}`, name, name)
+}
+
+func testAccRaftSnapshotAgentConfig_ociAPIKeyMissingTenancy(name string) string {
+	return fmt.Sprintf(`
+resource "vault_raft_snapshot_agent_config" "oci_api_key_missing_tenancy" {
+  name               = "%s"
+  interval_seconds   = 86400
+  retain             = 7
+  path_prefix        = "oci/%s"
+  storage_type       = "oracle-oci"
+  oci_auth_mode      = "api_key"
+  oci_region         = "us-ashburn-1"
+  oci_namespace      = "mytenancyns"
+  oci_bucket         = "vault-snapshots"
+  oci_user_ocid      = "ocid1.user.oc1..aaaa"
+  oci_fingerprint    = "12:34:56:78:9a:bc:de:f0:12:34:56:78:9a:bc:de:f0"
+  oci_private_key_wo = "pem"
+}`, name, name)
+}
