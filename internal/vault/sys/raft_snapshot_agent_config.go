@@ -789,6 +789,7 @@ func (r *RaftSnapshotAgentConfigResource) buildConfig(data RaftSnapshotAgentConf
 		}
 	}
 
+	// Oracle OCI configuration requires Vault 2.3.0+
 	if storageType == "oracle-oci" && provider.IsAPISupported(r.Meta(), provider.VaultVersion230) {
 		if !data.OCIBucket.IsNull() && data.OCIBucket.ValueString() != "" {
 			config[consts.FieldOCIBucket] = data.OCIBucket.ValueString()
